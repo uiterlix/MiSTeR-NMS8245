@@ -10,10 +10,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
+#include <cstring>
 #include "Vnms8245_core.h"
 #include "verilated.h"
+#include "sd_image.h"
 
 static Vnms8245_core* top;
+static SdImage<Vnms8245_core> sd;
 static uint64_t cycles = 0;
 static int failures = 0;
 
@@ -28,6 +31,7 @@ static void tick() {
     top->clk = 0; top->eval();
     top->clk = 1; top->eval();
     cycles++;
+    sd.step(top);
     if (top->ce_pix) {
         if (!top->vga_hblank && !top->vga_vblank && fx < FW && fy < FH) {
             uint8_t* p = &fb_cur[(fy * FW + fx) * 3];
@@ -152,6 +156,182 @@ static void press_key(uint8_t code, bool ext, bool pressed) {
     ticks(2);
 }
 
+//----------------------------------------------------------------------------
+// WD2793 + drive. Expected times follow openMSX (WD2793.cc, RealDrive.cc):
+// 200000 us per rotation, index pulse 4000 us, 32 us per byte, standard
+// track with the C byte of sector R at 162 + 658 * (R - 1), data 44 bytes
+// after it, first DRQ 2 bytes after the data mark.
+//----------------------------------------------------------------------------
+static const double US = 21.47727;                 // clocks per microsecond
+static uint8_t sec_byte(uint32_t lsec, uint32_t i) { return (uint8_t)(lsec * 13 + i * 7 + (i >> 8)); }
+
+static uint8_t fdc_st()  { return rd(0x7FF8); }
+static bool    fdc_drq() { return !(rd(0x7FFF) & 0x80); }
+static bool    fdc_irq() { return !(rd(0x7FFF) & 0x40); }
+static uint64_t fdc_wait_irq(double max_us) {
+    uint64_t t0 = cycles;
+    while (!fdc_irq() && cycles - t0 < (uint64_t)(max_us * US)) {}
+    return cycles - t0;
+}
+// time of the next index pulse start (status bit 1 after a Force Interrupt)
+static uint64_t fdc_index_edge() {
+    wr(0x7FF8, 0xD0);
+    uint64_t t0 = cycles;
+    while ((fdc_st() & 0x02) && cycles - t0 < 300000 * US) {}
+    while (!(fdc_st() & 0x02) && cycles - t0 < 300000 * US) {}
+    return cycles;
+}
+
+static void test_fdc() {
+    printf("WD2793 and drive A\n");
+    sd.data.resize(1440 * 512);
+    for (uint32_t l = 0; l < 1440; l++)
+        for (uint32_t i = 0; i < 512; i++) sd.data[l * 512 + i] = sec_byte(l, i);
+    sd.mount();
+    ticks(10);
+
+    wr(0xFFFF, 0xAC);                                   // page 1 -> 3-3
+    check("7FFD: disk changed (bit 2 low) once", rd(0x7FFD), 0x00);
+    check("7FFD: then not changed", rd(0x7FFD), 0x04);
+    check("status: ready, motor off: no track 0, no index", fdc_st() & 0x87, 0x00);
+    wr(0x7FFD, 0x80);                                   // drive A, motor on
+    ticks(200);
+    check("status: motor on, head at track 0", fdc_st() & 0x84, 0x04);
+
+    // index pulse: period 200000 us, 4000 us long
+    uint64_t e1 = fdc_index_edge();
+    while (fdc_st() & 0x02) {}
+    uint64_t f1 = cycles;
+    uint64_t e2 = fdc_index_edge();
+    check_range("index period 200000 us", e2 - e1, (uint64_t)(199995 * US), (uint64_t)(200005 * US));
+    check_range("index pulse 4000 us", f1 - e1, (uint64_t)(3995 * US), (uint64_t)(4005 * US));
+
+    // restore (the reset Restore ran with the motor off and left track 254)
+    check("track register after the reset Restore", rd(0x7FF9), 254);
+    wr(0x7FF8, 0x00);
+    check_range("restore at track 0 ends at once", fdc_wait_irq(1000), 0, 100);
+    check("track register 0", rd(0x7FF9), 0);
+
+    // seek to track 5 at 6 ms per step
+    wr(0x7FFB, 5);
+    uint64_t t0 = cycles;
+    wr(0x7FF8, 0x10);
+    uint64_t dt = fdc_wait_irq(100000);
+    check_range("seek 0->5 at 6 ms/step = 30000 us", dt, (uint64_t)(29990 * US), (uint64_t)(30010 * US));
+    (void)t0;
+    check("track register 5", rd(0x7FF9), 5);
+    check("status after seek: not track 0", fdc_st() & 0x9D, 0x00);
+
+    // read sector 3 of track 5 side 0 right after an index pulse
+    wr(0x7FFC, 0); wr(0x7FFA, 3);
+    uint64_t ie = fdc_index_edge();
+    wr(0x7FF8, 0x80);
+    uint8_t buf[512]; int n = 0; uint64_t tf = 0, tl = 0;
+    uint64_t st0 = cycles;
+    while (n < 512 && cycles - st0 < (uint64_t)(400000 * US))
+        if (fdc_drq()) { if (!n) tf = cycles; buf[n++] = rd(0x7FFB); tl = cycles; }
+    fdc_wait_irq(1000);
+    check("read sector: 512 bytes", n, 512);
+    uint32_t lsec = 9 * (0 + 2 * 5) + 2;
+    int bad = 0;
+    for (int i = 0; i < 512; i++) if (buf[i] != sec_byte(lsec, i)) bad++;
+    check("read sector: data matches the image", bad, 0);
+    check("read sector: status (no CRC error, done)", fdc_st(), 0x00);
+    double first = (162 + 658 * 2 + 46) * 32.0;
+    check_range("first DRQ (162+1316+46)*32 us after index", tf - ie, (uint64_t)((first - 3) * US), (uint64_t)((first + 3) * US));
+    check_range("511 bytes later at 32 us per byte", tl - tf, (uint64_t)((511 * 32 - 2) * US), (uint64_t)((511 * 32 + 2) * US));
+
+    // lost data: read the first byte 100 us late -> byte 3, LOST DATA
+    wr(0x7FFA, 4);
+    wr(0x7FF8, 0x80);
+    while (!fdc_drq()) {}
+    ticks((int)(100 * US));
+    uint8_t late = rd(0x7FFB);
+    for (int i = 0; i < 508; i++) { while (!fdc_drq()) {} rd(0x7FFB); }
+    fdc_wait_irq(1000);
+    check("lost data: first byte read is byte 3", late, sec_byte(9 * 10 + 3, 3));
+    check("lost data: status bit 2", fdc_st(), 0x04);
+
+    // read address: first header after the index pulse is sector 1
+    fdc_index_edge();
+    wr(0x7FF8, 0xC0);
+    uint8_t id[6]; n = 0;
+    while (n < 6) if (fdc_drq()) id[n++] = rd(0x7FFB);
+    fdc_wait_irq(1000);
+    check("read address C", id[0], 5);
+    check("read address H", id[1], 0);
+    check("read address R", id[2], 1);
+    check("read address N", id[3], 2);
+    check("read address: sector register = C", rd(0x7FFA), 5);
+    check("read address: status", fdc_st(), 0x00);
+
+    // write sector 2 of track 5 side 1
+    wr(0x7FFC, 1); wr(0x7FF9, 5); wr(0x7FFA, 2);
+    wr(0x7FF8, 0xA0);
+    n = 0; st0 = cycles;
+    while (n < 512 && cycles - st0 < (uint64_t)(400000 * US))
+        if (fdc_drq()) { wr(0x7FFB, (uint8_t)(n ^ 0xA5)); n++; }
+    fdc_wait_irq(1000);
+    check("write sector: status", fdc_st(), 0x00);
+    ticks(100000);                                      // flush to the image
+    uint32_t wsec = 9 * (1 + 2 * 5) + 1;
+    bad = 0;
+    for (int i = 0; i < 512; i++) if (sd.data[wsec * 512 + i] != (uint8_t)(i ^ 0xA5)) bad++;
+    check("write sector: image updated", bad, 0);
+    bad = 0;
+    for (uint32_t l = 0; l < 1440; l++) if (l != wsec)
+        for (int i = 0; i < 512; i++) if (sd.data[l * 512 + i] != sec_byte(l, i)) { bad++; break; }
+    check("write sector: no other sector changed", bad, 0);
+    wr(0x7FF8, 0x80);
+    n = 0; st0 = cycles;
+    while (n < 512 && cycles - st0 < (uint64_t)(400000 * US))
+        if (fdc_drq()) buf[n++] = rd(0x7FFB);
+    fdc_wait_irq(1000);
+    bad = 0;
+    for (int i = 0; i < 512; i++) if (buf[i] != (uint8_t)(i ^ 0xA5)) bad++;
+    check("read back the written sector", bad, 0);
+
+    // record not found: after 5 index pulses
+    wr(0x7FFA, 10);
+    ie = fdc_index_edge();
+    wr(0x7FF8, 0x80);
+    dt = fdc_wait_irq(1100000);
+    check("sector 10: record not found", fdc_st(), 0x10);
+    check_range("... after 5 revolutions", cycles - ie, (uint64_t)(1000000 * US) - 2000, (uint64_t)(1000000 * US) + 4000);
+
+    // write track (format) of track 5 side 1, then read a sector
+    std::vector<uint8_t> fmt;
+    auto put = [&](int cnt, uint8_t v) { while (cnt--) fmt.push_back(v); };
+    put(80, 0x4E); put(12, 0x00); put(3, 0xF6); put(1, 0xFC); put(50, 0x4E);
+    for (int r = 1; r <= 9; r++) {
+        put(12, 0x00); put(3, 0xF5); put(1, 0xFE); put(1, 5); put(1, 1); put(1, r); put(1, 2); put(1, 0xF7);
+        put(22, 0x4E); put(12, 0x00); put(3, 0xF5); put(1, 0xFB); put(512, 0xE5); put(1, 0xF7); put(84, 0x4E);
+    }
+    wr(0x7FF8, 0xF0);
+    size_t k = 0; st0 = cycles;
+    while (!fdc_irq() && cycles - st0 < (uint64_t)(500000 * US))
+        if (fdc_drq()) wr(0x7FFB, k < fmt.size() ? fmt[k++] : 0x4E);
+    check("write track: status", fdc_st(), 0x00);
+    ticks(200000);
+    bad = 0;
+    for (int r = 0; r < 9; r++)
+        for (int i = 0; i < 512; i++) if (sd.data[(9 * 11 + r) * 512 + i] != 0xE5) bad++;
+    check("write track: all 9 sectors E5 in the image", bad, 0);
+    wr(0x7FFA, 7);
+    wr(0x7FF8, 0x80);
+    n = 0; st0 = cycles;
+    while (n < 512 && cycles - st0 < (uint64_t)(400000 * US))
+        if (fdc_drq()) buf[n++] = rd(0x7FFB);
+    fdc_wait_irq(1000);
+    bad = 0;
+    for (int i = 0; i < 512; i++) if (buf[i] != 0xE5) bad++;
+    check("read a formatted sector", bad, 0);
+    check("... status", fdc_st(), 0x00);
+
+    wr(0x7FFD, 0x00);                                   // motor off
+    wr(0xFFFF, 0xAA);
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     top = new Vnms8245_core;
@@ -206,12 +386,18 @@ int main(int argc, char** argv) {
     wr(0xFFFF, 0xAC);                      // page 1 -> 3-3
     check("4000 = ROM[C000]", rd(0x4000), rom_byte(0xC000));
     check("7FF7 = ROM[FFF7]", rd(0x7FF7), rom_byte(0xFFF7));
-    check("7FF8 status: not ready", rd(0x7FF8), 0x80);
+    check("7FF8: busy with the reset Restore, no disk", rd(0x7FF8), 0x81);
     check("7FFF: no INTRQ, no DRQ", rd(0x7FFF), 0xFF);
-    wr(0x7FF8, 0x00);                      // RESTORE
-    check("7FFF: INTRQ after command", rd(0x7FFF), 0xBF);
-    check("7FF8 status after RESTORE", rd(0x7FF8), 0x84);
-    check("7FFF: INTRQ cleared by status read", rd(0x7FFF), 0xFF);
+    wr(0x7FF8, 0xD0);                      // force interrupt
+    check("7FF8 after force interrupt", rd(0x7FF8), 0x80);
+    check("7FFF: D0 gives no INTRQ", rd(0x7FFF), 0xFF);
+    wr(0x7FF8, 0xD8);                      // immediate interrupt
+    check("7FFF: INTRQ after D8", rd(0x7FFF), 0xBF);
+    rd(0x7FF8);
+    check("7FFF: D8 INTRQ survives a status read", rd(0x7FFF), 0xBF);
+    wr(0x7FF8, 0xD0);
+    check("7FFF: D0 clears it", rd(0x7FFF), 0xFF);
+    check("7FFD: drive register", rd(0x7FFD), 0x04);
     wr(0xFFFF, 0xAA);
 
     printf("PSG\n");
@@ -587,6 +773,8 @@ int main(int argc, char** argv) {
     bus_idle();
     ticks(12);
     check("WAIT low for one CPU clock (6 clocks)", low, 6);
+
+    test_fdc();
 
     printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     delete top;

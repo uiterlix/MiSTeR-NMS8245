@@ -57,6 +57,20 @@ module nms8245_core
 	input   [5:0] joy2_n,
 	input         cas_in,
 
+	// Disk image of drive A (hps_io block device 0, .dsk)
+	input         img_mounted,
+	input         img_readonly,
+	input  [63:0] img_size,
+	output [31:0] sd_lba,
+	output  [5:0] sd_blk_cnt,
+	output        sd_rd,
+	output        sd_wr,
+	input         sd_ack,
+	input  [13:0] sd_buff_addr,
+	input   [7:0] sd_buff_dout,
+	output  [7:0] sd_buff_din,
+	input         sd_buff_wr,
+
 	// Video
 	output        ce_pix,
 	output  [7:0] vga_r,
@@ -244,10 +258,10 @@ end
 wire [7:0] ram_rd = ram_wq ? ram_q : {8{ram_pat}};
 
 //----------------------------------------------------------------------------
-// WD2793 floppy controller (placeholder: no drive, see fdc_stub.sv)
+// WD2793 floppy controller and drive A (see rtl/fdc)
 //----------------------------------------------------------------------------
 wire [7:0] fdc_q;
-fdc_stub fdc
+philips_fdc fdc
 (
 	.clk(clk),
 	.reset(reset),
@@ -257,7 +271,19 @@ fdc_stub fdc
 	.wr(mem_wr_s),
 	.din(cpu_dout),
 	.dout(fdc_q),
-	.motor(fdd_led)
+	.led(fdd_led),
+	.img_mounted(img_mounted),
+	.img_readonly(img_readonly),
+	.img_size(img_size),
+	.sd_lba(sd_lba),
+	.sd_blk_cnt(sd_blk_cnt),
+	.sd_rd(sd_rd),
+	.sd_wr(sd_wr),
+	.sd_ack(sd_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_din(sd_buff_din),
+	.sd_buff_wr(sd_buff_wr)
 );
 
 //----------------------------------------------------------------------------

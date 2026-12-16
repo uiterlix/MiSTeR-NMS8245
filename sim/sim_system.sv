@@ -21,6 +21,20 @@ module sim_system
 
 	input  [10:0] ps2_key,
 
+	input         img_mounted,
+	input         img_readonly,
+	input  [63:0] img_size,
+	output [31:0] sd_lba,
+	output  [5:0] sd_blk_cnt,
+	output        sd_rd,
+	output        sd_wr,
+	input         sd_ack,
+	input  [13:0] sd_buff_addr,
+	input   [7:0] sd_buff_dout,
+	output  [7:0] sd_buff_din,
+	input         sd_buff_wr,
+	output        fdd_led,
+
 	output        ce_pix,
 	output  [7:0] r,
 	output  [7:0] g,
@@ -139,6 +153,19 @@ nms8245_core core
 	.joy2_n(6'h3F),
 	.cas_in(1'b0),
 
+	.img_mounted(img_mounted),
+	.img_readonly(img_readonly),
+	.img_size(img_size),
+	.sd_lba(sd_lba),
+	.sd_blk_cnt(sd_blk_cnt),
+	.sd_rd(sd_rd),
+	.sd_wr(sd_wr),
+	.sd_ack(sd_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_din(sd_buff_din),
+	.sd_buff_wr(sd_buff_wr),
+
 	.ce_pix(ce_pix),
 	.vga_r(r),
 	.vga_g(g),
@@ -151,7 +178,7 @@ nms8245_core core
 	.audio(audio),
 
 	.caps_led(),
-	.fdd_led()
+	.fdd_led(fdd_led)
 );
 
 assign cpu_clk_o  = cpu_clk;

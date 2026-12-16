@@ -9,14 +9,14 @@ generic or "enhanced" MSX. Behaviour is checked against
 
 | Part | Implementation | Status |
 |---|---|---|
-| Z80 @ 3.58 MHz + M1 wait | T80 (`rtl/cpu`) | works; needs `z80test` verification |
+| Z80 @ 3.58 MHz + M1 wait | T80 (`rtl/cpu`) | works (passes ZEXALL per its author); `z80test` still to run |
 | S-3527 MSX-ENGINE: PPI, slots, mapper | `rtl/nms8245_core.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/ym2149.sv` | done (port directions ignored on read, like the S-3527) |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
 | 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern |
 | V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
 | RP5C01 RTC | `rtl/rp5c01.sv` | register file only, clock does not run |
-| WD2793 + 720 KB drive | `rtl/fdc_stub.sv` | **stub**: always "no disk" |
+| WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, no ghosting yet |
 | Cartridge slots 1 and 2 | | empty |
 | Cassette, printer | | not yet |
@@ -70,13 +70,18 @@ ignores.
 - **Boot simulation:** `make -C sim run-boot` runs the whole machine on the
   system ROM in `roms/` and writes the video output to `frames/*.png`
   (git-ignored). Options: `FRAMES=1000 EVERY=50`, and `TYPE='print 1\n'` to type
-  on the keyboard. The bus trace goes to `sim/boot.log` with
-  `./obj_boot/Vsim_system --trace boot.log`. The simulation runs about 8x
-  slower than the real machine.
+  on the keyboard. `./obj_boot_t80/Vsim_system --disk disks/x.dsk
+  [--disk-out out.dsk]` inserts a disk image; `--trace boot.log` writes a bus
+  trace. The simulation runs about 15x slower than the real machine.
 
-  The FPGA build uses T80 (VHDL), which Verilator cannot read, so the
-  simulation uses [A-Z80](https://github.com/gdevic/A-Z80) (GPL-2.0-or-later,
-  reconstructed from the Z80 die) in `sim/a-z80/`.
+  The simulation runs the FPGA's own T80: `sim/t80/t80pa_ghdl.v` is
+  `rtl/cpu` converted to Verilog with GHDL (`tools/gen_t80_verilog.sh`).
+  `CPU=az80` uses [A-Z80](https://github.com/gdevic/A-Z80) instead
+  (GPL-2.0-or-later, reconstructed from the Z80 die, `sim/a-z80/`).
+- **Comparing with openMSX:** `tools/cmp_openmsx.py sim.png openmsx.png`
+  compares a simulator frame with an openMSX `screenshot -raw`.
+  `tools/mkdsk.py` makes 720 KB disk images (FAT12) with files, e.g. an
+  `AUTOEXEC.BAS`.
 - **CI:** `Jenkinsfile` runs on the home Jenkins (job `MiSTeR-NMS8245-branches`,
   one build per branch, repo scan every 5 minutes). It runs the unit test,
   compiles the boot simulation, synthesizes with Quartus 17.0.2, checks timing,
@@ -93,7 +98,8 @@ rtl/vdp/vdp_spr.sv    sprites
 rtl/vdp/vdp_slots.svh VRAM access slot tables (generated, tools/gen_vdp_slots.py)
 rtl/keyboard.sv       PS/2 to MSX keyboard matrix
 rtl/rp5c01.sv         real time clock
-rtl/fdc_stub.sv       floppy controller placeholder
+rtl/fdc/philips_fdc.sv WD2793, Philips register glue, drive mechanics
+rtl/fdc/fdd_image.sv  track buffer, .dsk image on the SD card
 rtl/sound/ym2149.sv   PSG
 rtl/cpu/              T80 Z80 core
 sim/                  Verilator unit test, boot simulation, A-Z80 (sim only)
@@ -132,6 +138,32 @@ V9938/V9958 chips:
 Also the undocumented fast blink (R#1 bit 2). Not yet: superimpose/digitize,
 light pen/mouse.
 
+## Disk drive
+
+Mount a `.dsk` image (360 or 720 KB) as drive A from the OSD ("Mount Drive
+A:"). Writes go back to the image.
+
+The WD2793 and the drive follow openMSX (`WD2793.cc`, `RealDrive.cc`,
+`SectorBasedDisk.cc`) command by command, in microseconds:
+
+- 300 rpm, index pulse 4 ms; the track under the head is a raw 6250-byte MFM
+  track (gaps, address marks, CRCs) synthesised from the image's sectors, so
+  sector positions, read/write track and read address behave as on a disk
+  formatted by the NMS 8245 (32 us per byte)
+- step rates 6/12/20/30 ms, E delay 30 ms, head load and 3 s unload,
+  record not found after 5 index pulses, lost data when the CPU is late,
+  the read-track quirk, force interrupt (immediate and on index)
+- Philips signals: track 0, index and write protect need the motor on;
+  disk-changed bit; INTRQ/DRQ only on 7FFF (not on the Z80 interrupt)
+- write track (format) is decoded back into sectors like openMSX does
+
+Booting a disk that writes and reads a file gives the same screen as openMSX
+and the same disk image (except the file's time stamp, see RTC), and the
+disk ROM's accesses come within a few hundred microseconds of openMSX's.
+The MiSTer's SD card is slower than a real track read; if the controller
+needs a track that is still loading, its time stands still (the CPU sees
+the disk turn slightly slower).
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
@@ -140,9 +172,7 @@ light pen/mouse.
    interrupt timing). Fix T80 or switch to a die-derived core.
 3. **V9938.** Done except the items above; next is comparing whole frames
    with openMSX screenshots of test programs.
-4. **WD2793 + drive.** Port a controller (candidate: MSX1_MiSTer
-   `rtl/peripheral/FDC/WD279x`) and model the drive's rotation, index pulse and
-   step rate.
+4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
 5. **RTC.** Time keeping, initialisation from the MiSTer clock, and saving the
    battery-backed memory.
 6. **Cartridges, cassette, printer.**

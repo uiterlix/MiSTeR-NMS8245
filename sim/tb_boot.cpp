@@ -10,6 +10,8 @@
 // --trace   log every opcode fetch (M1) and I/O cycle to a file
 // --type    type this text on the keyboard once BASIC is up (\n = RETURN)
 // --type-at frame at which typing starts (default 520, BASIC is up by then)
+// --disk    .dsk image in drive A (inserted before reset)
+// --disk-out write the image back here at the end (writes are kept in memory)
 
 #include <cstdio>
 #include <cstdint>
@@ -21,6 +23,7 @@
 #include <zlib.h>
 #include "Vsim_system.h"
 #include "verilated.h"
+#include "sd_image.h"
 
 static Vsim_system* top;
 static uint64_t cycles = 0;
@@ -103,6 +106,7 @@ int main(int argc, char** argv) {
 
     std::string rom_path, out_dir = "frames", trace_path, type_text;
     int type_at = 520;
+    std::string disk_path, disk_out;
     int frames = 300, every = 25;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -120,6 +124,8 @@ int main(int argc, char** argv) {
             }
         }
         else if (a == "--type-at") type_at = atoi(next().c_str());
+        else if (a == "--disk") disk_path = next();
+        else if (a == "--disk-out") disk_out = next();
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
 
@@ -135,6 +141,11 @@ int main(int argc, char** argv) {
     top = new Vsim_system;
     top->ps2_key = 0;
     top->reset = 1;
+    SdImage<Vsim_system> sd;
+    if (!disk_path.empty()) {
+        if (!sd.load(disk_path)) { perror(disk_path.c_str()); return 2; }
+        sd.mount();
+    }
     for (uint32_t i = 0; i < 65536; i++) {
         top->rom_wr = 1; top->rom_addr = i; top->rom_data = rom[i];
         tick();
@@ -158,8 +169,14 @@ int main(int argc, char** argv) {
     bool typing_scheduled = false;
     uint16_t last_pc = 0;
 
+    bool old_led = false;
     while (frame < frames) {
         tick();
+        sd.step(top);
+        if (top->fdd_led != old_led) {
+            old_led = top->fdd_led;
+            printf("%8.3f s  drive A motor %s\n", cycles / 21477270.0, old_led ? "on" : "off");
+        }
 
         // CPU bus trace
         bool m1 = top->dbg_m1_n, iorq = top->dbg_iorq_n, cclk = top->cpu_clk_o, mreq = top->dbg_mreq_n;
@@ -237,6 +254,9 @@ int main(int argc, char** argv) {
 
     printf("first M1 cycle: M1 low for %d CPU clocks (T1..T2 = 2, with one wait state = 3)\n", first_m1_clocks);
     printf("simulated %.2f s (%llu clocks)\n", cycles / 21477270.0, (unsigned long long)cycles);
+    if (!disk_path.empty())
+        printf("disk: %llu track reads, %llu sector writes\n", (unsigned long long)sd.reads, (unsigned long long)sd.writes);
+    if (!disk_out.empty() && !sd.save(disk_out)) perror(disk_out.c_str());
     if (trace) fclose(trace);
     delete top;
     return 0;

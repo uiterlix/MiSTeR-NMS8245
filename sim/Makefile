@@ -16,7 +16,8 @@ CPU    ?= t80
 CORE = ../rtl/nms8245_core.sv \
        ../rtl/keyboard.sv \
        ../rtl/rp5c01.sv \
-       ../rtl/fdc_stub.sv \
+       ../rtl/fdc/fdd_image.sv \
+       ../rtl/fdc/philips_fdc.sv \
        ../rtl/vdp/vdp_spr.sv \
        ../rtl/vdp/vdp_cmd.sv \
        ../rtl/vdp/v9938.sv \
@@ -43,7 +44,7 @@ WARN = -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE
 
 all: test
 
-obj_test/Vnms8245_core: $(CORE) tb_core.cpp
+obj_test/Vnms8245_core: $(CORE) tb_core.cpp sd_image.h
 	verilator --cc --exe --build -j 0 -O2 --Mdir obj_test --top-module nms8245_core $(WARN) $(INC) $(CORE) tb_core.cpp
 
 test: obj_test/Vnms8245_core
@@ -52,14 +53,14 @@ test: obj_test/Vnms8245_core
 # Command engine timing against openMSX's slot calculator (needs an openMSX
 # source tree: make test-trace OPENMSX=/path/to/openMSX)
 OPENMSX ?= ../../openMSX
-obj_trace/Vnms8245_core: $(CORE) tb_core.cpp
+obj_trace/Vnms8245_core: $(CORE) tb_core.cpp sd_image.h
 	verilator --cc --exe --build -j 0 -O2 --Mdir obj_trace --top-module nms8245_core $(WARN) $(INC) +define+CMD_TRACE $(CORE) tb_core.cpp
 
 test-trace: obj_trace/Vnms8245_core
 	./obj_trace/Vnms8245_core > trace.log
 	python3 -I ../tools/check_cmd_timing.py $(OPENMSX)/src/video/VDPAccessSlots.cc trace.log
 
-$(BOOT): $(CORE) $(CPU_FILES) sim_system.sv tb_boot.cpp
+$(BOOT): $(CORE) $(CPU_FILES) sim_system.sv tb_boot.cpp sd_image.h
 	verilator --cc --exe --build -j 0 -O3 --x-assign fast --x-initial fast --Mdir obj_boot_$(CPU) \
 	    --top-module sim_system $(WARN) -Wno-lint -Wno-style -Wno-UNOPTFLAT -Wno-TIMESCALEMOD \
 	    $(CPU_FLAGS) $(INC) -LDFLAGS -lz $(CORE) $(CPU_FILES) sim_system.sv tb_boot.cpp

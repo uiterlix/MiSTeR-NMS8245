@@ -193,6 +193,7 @@ assign AUDIO_MIX = 0;
 localparam CONF_STR = {
 	"MSX-PHILIPS-NMS8245;;",
 	"F1,ROMBIN,Load System ROM;",
+	"S0,DSK,Mount Drive A:;",
 	"-;",
 	"O1,Aspect ratio,Original,Full Screen;",
 	"O23,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%;",
@@ -228,6 +229,17 @@ wire [21:0] gamma_bus;
 wire [10:0] ps2_key;
 wire [15:0] joy_A, joy_B;
 
+wire        img_mounted;
+wire        img_readonly;
+wire [63:0] img_size;
+wire [31:0] sd_lba[1];
+wire  [5:0] sd_blk_cnt[1];
+wire        sd_rd, sd_wr, sd_ack;
+wire [13:0] sd_buff_addr;
+wire  [7:0] sd_buff_dout;
+wire  [7:0] sd_buff_din[1];
+wire        sd_buff_wr;
+
 wire        ioctl_download;
 wire [15:0] ioctl_index;
 wire        ioctl_wr;
@@ -247,6 +259,19 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.ps2_key(ps2_key),
 	.joystick_0(joy_A),
 	.joystick_1(joy_B),
+
+	.img_mounted(img_mounted),
+	.img_readonly(img_readonly),
+	.img_size(img_size),
+	.sd_lba(sd_lba),
+	.sd_blk_cnt(sd_blk_cnt),
+	.sd_rd(sd_rd),
+	.sd_wr(sd_wr),
+	.sd_ack(sd_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_din(sd_buff_din),
+	.sd_buff_wr(sd_buff_wr),
 
 	.ioctl_download(ioctl_download),
 	.ioctl_index(ioctl_index),
@@ -337,6 +362,19 @@ nms8245_core core
 	.joy1_n(joy1_n),
 	.joy2_n(joy2_n),
 	.cas_in(1'b0),
+
+	.img_mounted(img_mounted),
+	.img_readonly(img_readonly),
+	.img_size(img_size),
+	.sd_lba(sd_lba[0]),
+	.sd_blk_cnt(sd_blk_cnt[0]),
+	.sd_rd(sd_rd),
+	.sd_wr(sd_wr),
+	.sd_ack(sd_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_din(sd_buff_din[0]),
+	.sd_buff_wr(sd_buff_wr),
 
 	.ce_pix(ce_pix_sys),
 	.vga_r(r),
