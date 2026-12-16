@@ -86,14 +86,16 @@ reg        b_we;
 reg  [8:0] b_wdata;
 reg  [8:0] b_q;
 
+// Quartus true dual-port template: a write returns the new data on its own
+// port (the only same-port read-during-write mode of a Cyclone V M10K).
 always @(posedge clk) begin
-	if(a_we) ram[a_addr] <= a_wdata;
-	a_q <= ram[a_addr];
+	if(a_we) begin ram[a_addr] <= a_wdata; a_q <= a_wdata; end
+	else a_q <= ram[a_addr];
 end
 
 always @(posedge clk) begin
-	if(b_we) ram[b_addr] <= b_wdata;
-	b_q <= ram[b_addr];
+	if(b_we) begin ram[b_addr] <= b_wdata; b_q <= b_wdata; end
+	else b_q <= ram[b_addr];
 end
 
 assign sd_buff_din = b_q[7:0];
