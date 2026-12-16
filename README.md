@@ -13,9 +13,9 @@ generic or "enhanced" MSX. Behaviour is checked against
 | S-3527 MSX-ENGINE: PPI, slots, mapper | `rtl/nms8245_core.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/ym2149.sv` | done (port directions ignored on read, like the S-3527) |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
-| 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern |
+| 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern (`rtl/ram_init.mif`) |
 | V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
-| RP5C01 RTC | `rtl/rp5c01.sv` | register file only, clock does not run |
+| RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, no ghosting yet |
 | Cartridge slots 1 and 2 | | empty |
@@ -158,7 +158,8 @@ The WD2793 and the drive follow openMSX (`WD2793.cc`, `RealDrive.cc`,
 - write track (format) is decoded back into sectors like openMSX does
 
 Booting a disk that writes and reads a file gives the same screen as openMSX
-and the same disk image (except the file's time stamp, see RTC), and the
+and the same disk image (apart from the file's time stamp, which comes from
+the clock), and the
 disk ROM's accesses come within a few hundred microseconds of openMSX's.
 The MiSTer's SD card is slower than a real track read; if the controller
 needs a track that is still loading, its time stands still (the CPU sees
@@ -173,8 +174,9 @@ the disk turn slightly slower).
 3. **V9938.** Done except the items above; next is comparing whole frames
    with openMSX screenshots of test programs.
 4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
-5. **RTC.** Time keeping, initialisation from the MiSTer clock, and saving the
-   battery-backed memory.
+5. **RTC.** Time keeping and initialisation from the MiSTer clock done
+   (files get the right date). Next: saving the battery-backed memory
+   (blocks 2 and 3: screen settings, password, prompt).
 6. **Cartridges, cassette, printer.**
 7. **Lockstep verification.** Have openMSX log every bus cycle, have the
    simulation log the same, and diff the two.
