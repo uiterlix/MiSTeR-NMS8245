@@ -14,6 +14,7 @@ CORE = ../rtl/nms8245_core.sv \
        ../rtl/keyboard.sv \
        ../rtl/rp5c01.sv \
        ../rtl/fdc_stub.sv \
+       ../rtl/vdp/vdp_spr.sv \
        ../rtl/vdp/vdp_cmd.sv \
        ../rtl/vdp/v9938.sv \
        ../rtl/sound/ym2149.sv

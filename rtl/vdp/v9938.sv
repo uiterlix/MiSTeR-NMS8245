@@ -17,8 +17,7 @@
 //      (vdp_slots.svh); a request that arrives while the previous one is
 //      still waiting is lost, like on the real chip
 //
-//  Not yet implemented: sprites, fast blink (R#1 bit 2),
-//  superimpose / digitize, light pen, mouse.
+//  Not yet implemented: superimpose / digitize, light pen, mouse.
 //
 //  This program is free software; you can redistribute it and/or modify it
 //  under the terms of the GNU General Public License as published by the Free
@@ -74,6 +73,8 @@ reg  [7:0] cpu_data;            // shared CPU read/write data latch
 reg        F, FH;
 reg        eo_field;            // S#2 EO
 reg        blink_state;
+reg        lb_state;            // fast blink (R#1 bit 2): state for this line
+reg  [7:0] lb_cnt;
 reg  [7:0] blink_cnt;
 
 // Display mode M5..M1
@@ -301,7 +302,7 @@ wire       cmd_acc, cmd_acc_we, cmd_ce, cmd_tr, cmd_bd;
 wire [16:0] cmd_addr;
 wire [7:0] cmd_wdata, cmd_col;
 wire [9:0] cmd_asx;
-reg        s7_read, s9_read;
+reg        s7_read, s9_read, s0_read, s5_read;
 
 vdp_cmd cmd
 (
@@ -333,11 +334,13 @@ wire       HR = (hcnt >= right_border) || (hcnt < left_sprites);
 reg  [7:0] status;
 always @* begin
 	case(R[15][3:0])
-		4'd0: status = {f_rd, 1'b0, 1'b0, 5'h1F};
+		4'd0: status = {f_rd, spr_5s, spr_c, spr_num};
+		4'd3: status = spr_cx[7:0];
+		4'd4: status = {7'h7F, spr_cx[8]};
+		4'd5: status = spr_cy[7:0];
+		4'd6: status = {6'h3F, spr_cy[9:8]};
 		4'd1: status = {1'b0, 1'b0, 5'b00000, fh_rd};       // ID 0 = V9938
 		4'd2: status = {cmd_tr, VR, HR, cmd_bd, 2'b11, eo_field, cmd_ce};
-		4'd4: status = 8'hFE;
-		4'd6: status = 8'hFC;
 		4'd7: status = cmd_col;
 		4'd8: status = cmd_asx[7:0];
 		4'd9: status = {7'h7F, cmd_asx[8]};
@@ -364,6 +367,8 @@ always @(posedge clk) begin
 	cmd_we  <= 0;
 	s7_read <= 0;
 	s9_read <= 0;
+	s0_read <= 0;
+	s5_read <= 0;
 	rd_pipe <= {rd_pipe[0], 1'b0};
 
 	// Command engine access (never in the clock of a CPU access: slots are
@@ -385,6 +390,8 @@ always @(posedge clk) begin
 		FH          <= 0;
 		eo_field    <= 0;
 		blink_state <= 0;
+		lb_state    <= 0;
+		lb_cnt      <= 0;
 		blink_cnt   <= 0;
 		dl          <= 10'sd0;
 		disp_v      <= 0;
@@ -459,6 +466,23 @@ always @(posedge clk) begin
 					blink_cnt   <= (~blink_state ? R[13][7:4] : R[13][3:0]) * 8'd10;
 				end
 				else blink_cnt <= blink_cnt - 1'd1;
+			end
+		end
+
+		// Fast blink (undocumented R#1 bit 2, the "Cadari" feature): the blink
+		// counter runs per line, starting each frame from the frame's values
+		// (openMSX VDP::calculateLineBlinkState)
+		if(hcnt == 0) begin
+			if(vcnt == 0) begin
+				lb_state <= blink_state;
+				lb_cnt   <= blink_cnt;
+			end
+			else if(lb_cnt != 0) begin
+				if(lb_cnt == 8'd1) begin
+					lb_state <= ~lb_state;
+					lb_cnt   <= (~lb_state ? R[13][7:4] : R[13][3:0]) * 8'd10;
+				end
+				else lb_cnt <= lb_cnt - 1'd1;
 			end
 		end
 
@@ -569,6 +593,8 @@ always @(posedge clk) begin
 						F      <= 0;
 						s0_age <= 0;
 					end
+					if(R[15][3:0] == 4'd0) s0_read <= 1;
+					if(R[15][3:0] == 4'd5) s5_read <= 1;
 					if(R[15][3:0] == 4'd7) s7_read <= 1;
 					if(R[15][3:0] == 4'd9) s9_read <= 1;
 					if(R[15][3:0] == 4'd1 && R[0][4]) begin
@@ -595,6 +621,55 @@ end
 `endif
 
 //============================================================================
+// Sprites
+//============================================================================
+wire [1:0] spr_mode = (md_g1 | (md_mc & ~md_mcq) | md_g2) ? 2'd1 :
+                      (md_g3 | md_bitmap)                 ? 2'd2 : 2'd0;
+wire       spr_check = sprites_on && screen_on && dl >= -10'sd1 && dl < $signed({1'b0, disp_lines});
+wire       spr_rd;
+wire [16:0] spr_addr;
+wire       spr_hit;
+wire [3:0] spr_color;
+wire       spr_5s, spr_c;
+wire [4:0] spr_num;
+wire [8:0] spr_cx;
+wire [9:0] spr_cy;
+wire [10:0] beam = hcnt - left_sprites;
+wire       in_display;
+
+vdp_spr spr
+(
+	.clk(clk),
+	.reset(reset),
+	.hcnt(hcnt),
+	.dl(dl),
+	.check_line(spr_check),
+	.spr_mode(spr_mode),
+	.bitmap(md_bitmap),
+	.planar(md_planar),
+	.size16(R[1][1]),
+	.mag(R[1][0]),
+	.tp(tp),
+	.r5(R[5]), .r6(R[6]), .r11(R[11]), .r23(R[23]),
+	.f_flag(F),
+	.left_sprites(left_sprites),
+	.rd(spr_rd),
+	.addr(spr_addr),
+	.q(vb_q),
+	.beam_x(beam[9:2]),
+	.beam_in(in_display),
+	.hit(spr_hit),
+	.color(spr_color),
+	.s0_read(s0_read),
+	.s5_read(s5_read),
+	.st_5s(spr_5s),
+	.st_c(spr_c),
+	.st_num(spr_num),
+	.col_x(spr_cx),
+	.col_y(spr_cy)
+);
+
+//============================================================================
 // Display: fetch sequencer
 //
 // The screen is fetched one fcell ahead of the beam: during fcell n the
@@ -619,7 +694,8 @@ wire [16:0] col_mask  = {R[10][2:0], R[3], 6'h3F};
 wire [16:0] pat_mask  = {R[4][5:0], 11'h7FF};
 
 // Bitmap line: (name mask >> 7) & (page mask | y), see openMSX SDLRasterizer
-wire        eo_mask   = (~R[9][2] | eo_field) & ~blink_state;
+wire        blink_now = R[1][2] ? lb_state : blink_state;
+wire        eo_mask   = R[1][2] ? ~lb_state : ((~R[9][2] | eo_field) & ~blink_state);
 wire  [9:0] page_mask = {~md_planar, eo_mask, 8'h00};
 wire  [9:0] vram_line = name_mask[16:7] & (page_mask | {2'b00, y_scr});
 
@@ -640,6 +716,14 @@ wire  [8:0] t2_col_idx  = {4'd0, t_row} * 9'd10 + {5'd0, fcell[6:3]};
 wire  [2:0] fk = sub[3:1];    // bitmap: byte k of the group, read at sub 2k
 
 always @(posedge clk) begin
+	if(spr_rd) vb_addr <= spr_addr;      // even clocks only (display uses odd)
+
+`ifdef VERILATOR
+	// Port B sharing: the display fetch issues on odd clocks, sprites on even
+	if(spr_rd && hcnt[0]) $error("sprite VRAM read on an odd clock");
+	if(run && fcell < ncells && !sub[0] && !hcnt[0]) $error("display VRAM read on an even clock");
+`endif
+
 	if(hcnt == fetch_start) begin
 		run  <= 1;
 		sub  <= 0;
@@ -706,6 +790,7 @@ end
 // Display: pixel colour
 //============================================================================
 wire        in_cells = run && fcell != 0;
+assign      in_display = disp_v & screen_on & in_cells;
 wire  [6:0] dcell    = fcell - 1'd1;
 wire  [2:0] px8      = sub[4:2];         // pixel 0..7 (256) or 0..5 (text1)
 wire  [3:0] px16     = sub[4:1];         // pixel 0..15 (512) or 0..5 (text2)
@@ -716,7 +801,7 @@ reg         pix_tr;                      // transparent (colour 0 and TP=0)
 
 wire  [3:0] fg = R[7][7:4];
 wire  [3:0] bg = R[7][3:0];
-wire        t2_blink = blink_state & c_tcol[3'd7 - dcell[2:0]];
+wire        t2_blink = blink_now & c_tcol[3'd7 - dcell[2:0]];
 wire  [7:0] g5b = cb[px16[3:2]];
 
 always @* begin
@@ -746,15 +831,32 @@ end
 // Border / backdrop: G7 = R#7 as direct colour, G5 = R#7 bits 3-2 / 1-0
 wire [3:0] border_idx = md_g5 ? {2'b00, hcnt[1] ? R[7][1:0] : R[7][3:2]} : R[7][3:0];
 
-wire in_display = disp_v & screen_on & in_cells;
 
 function [8:0] g7_rgb(input [7:0] c);     // GGGRRRBB -> {R,B,G}
 	g7_rgb = {c[4:2], (c[1:0] == 2'd3) ? 3'd7 : {c[1:0], 1'b0}, c[7:5]};
 endfunction
 
+// Fixed sprite colours of G7 (V9938 data book p.98), as {R,B,G}
+function [8:0] g7_spr(input [3:0] c);
+	case(c)
+		 0: g7_spr = {3'd0, 3'd0, 3'd0};   1: g7_spr = {3'd0, 3'd2, 3'd0};
+		 2: g7_spr = {3'd3, 3'd0, 3'd0};   3: g7_spr = {3'd3, 3'd2, 3'd0};
+		 4: g7_spr = {3'd0, 3'd0, 3'd3};   5: g7_spr = {3'd0, 3'd2, 3'd3};
+		 6: g7_spr = {3'd3, 3'd0, 3'd3};   7: g7_spr = {3'd3, 3'd2, 3'd3};
+		 8: g7_spr = {3'd7, 3'd2, 3'd4};   9: g7_spr = {3'd0, 3'd7, 3'd0};
+		10: g7_spr = {3'd7, 3'd0, 3'd0};  11: g7_spr = {3'd7, 3'd7, 3'd0};
+		12: g7_spr = {3'd0, 3'd0, 3'd7};  13: g7_spr = {3'd0, 3'd7, 3'd7};
+		14: g7_spr = {3'd7, 3'd0, 3'd7};  15: g7_spr = {3'd7, 3'd7, 3'd7};
+	endcase
+endfunction
+
+// G5: a sprite pixel covers two screen pixels, colour bits 3-2 and 1-0
+wire [3:0] spr_idx = md_g5 ? {2'b00, px16[0] ? spr_color[1:0] : spr_color[3:2]} : spr_color;
+
 reg  [8:0] rgb9;
 always @* begin
-	if(in_display && !pix_tr) rgb9 = md_g7 ? g7_rgb(pix8) : palette[pix];
+	if(spr_hit) rgb9 = md_g7 ? g7_spr(spr_color) : palette[spr_idx];
+	else if(in_display && !pix_tr) rgb9 = md_g7 ? g7_rgb(pix8) : palette[pix];
 	else                      rgb9 = md_g7 ? g7_rgb(R[7]) : palette[border_idx];
 end
 

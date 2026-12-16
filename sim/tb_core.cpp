@@ -17,10 +17,56 @@ static Vnms8245_core* top;
 static uint64_t cycles = 0;
 static int failures = 0;
 
+// Frame grabber: the visible area of the last complete frame, 2 VDP clocks
+// per pixel (so a 256-pixel mode pixel is 2 wide)
+static const int FW = 640, FH = 320;
+static std::vector<uint8_t> fb_cur(FW * FH * 3), fb_last(FW * FH * 3);
+static int fx = 0, fy = 0, frames_done = 0;
+static bool f_old_hb = true, f_old_vs = false;
+
 static void tick() {
     top->clk = 0; top->eval();
     top->clk = 1; top->eval();
     cycles++;
+    if (top->ce_pix) {
+        if (!top->vga_hblank && !top->vga_vblank && fx < FW && fy < FH) {
+            uint8_t* p = &fb_cur[(fy * FW + fx) * 3];
+            p[0] = top->vga_r; p[1] = top->vga_g; p[2] = top->vga_b;
+        }
+        if (!top->vga_hblank) fx++;
+    }
+    if (top->vga_hblank && !f_old_hb) {
+        if (fx > 0 && !top->vga_vblank) fy++;
+        fx = 0;
+    }
+    f_old_hb = top->vga_hblank;
+    if (top->vga_vs && !f_old_vs) {
+        fb_last = fb_cur;
+        std::fill(fb_cur.begin(), fb_cur.end(), 0);
+        fy = 0;
+        frames_done++;
+    }
+    f_old_vs = top->vga_vs;
+}
+
+static void save_ppm(const char* name) {
+    FILE* f = fopen(name, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", FW, FH);
+    fwrite(fb_last.data(), 1, fb_last.size(), f);
+    fclose(f);
+}
+
+static uint32_t px(int x, int y) {
+    const uint8_t* p = &fb_last[(y * FW + x) * 3];
+    return (p[0] << 16) | (p[1] << 8) | p[2];
+}
+
+// RGB the VDP outputs for a 9-bit {R,B,G} palette value
+static uint32_t rgb9(int rbg) {
+    int r = (rbg >> 6) & 7, b = (rbg >> 3) & 7, g = rbg & 7;
+    auto e = [](int c) { return (c << 5) | (c << 2) | (c >> 1); };
+    return (e(r) << 16) | (e(g) << 8) | e(b);
 }
 
 static void ticks(int n) { while (n--) tick(); }
@@ -376,6 +422,133 @@ int main(int argc, char** argv) {
             check(spr ? "copy chain, sprites on" : "copy chain, sprites off", rd(707 * 128 + 63), 0x22);
         }
         vdp_reg(1, 0x00); vdp_reg(8, 0x02);
+
+        printf("VDP sprites (G4, sprite mode 2)\n");
+        {
+            auto vwr = [&](uint32_t a, std::vector<uint8_t> d) {
+                vdp_reg(14, a >> 14);
+                out(0x99, a & 0xFF); out(0x99, 0x40 | ((a >> 8) & 0x3F));
+                for (auto b : d) { out(0x98, b); ticks(60); }
+                vdp_reg(14, 0);
+            };
+            auto wait_frames = [&](int n) { int f = frames_done + n; while (frames_done < f) tick(); };
+            vdp_reg(1, 0x00);
+            cmd(0, 0, 0, 0, 256, 256, 0x00, 0x00, 0xC0);                 // clear page 0
+            wait_ce();
+            vdp_reg(0, 0x06); vdp_reg(2, 0x1F); vdp_reg(5, 0xEF); vdp_reg(11, 0x00);
+            vdp_reg(6, 0x0F); vdp_reg(7, 0x04); vdp_reg(9, 0x00); vdp_reg(23, 0x00);
+            vdp_reg(8, 0x00);                                              // sprites on, TP=0
+            vwr(0x0000, {0xF0});                                           // marker: colour 15 at (0,0)
+            vwr(0x7800, std::vector<uint8_t>(32, 0xFF));                   // pattern 0: solid 16x16
+            vwr(0x7400, std::vector<uint8_t>(16, 0x08));                   // sprite 0 colour 8
+            vwr(0x7410, std::vector<uint8_t>(16, 0x0A));                   // sprite 1 colour 10
+            vwr(0x7600, {49, 100, 0, 0, 49, 108, 0, 0, 216, 0, 0, 0});    // two sprites, then end
+            vdp_reg(1, 0x42);                                              // display on, 16x16
+            wait_frames(1); sreg(0); sreg(5);                              // clear earlier flags
+            wait_frames(2);
+            save_ppm("../frames/test_sprites.ppm");
+
+            int x0 = -1, y0 = -1;                                          // find the marker
+            for (int y = 0; y < FH && x0 < 0; y++)
+                for (int x = 0; x < FW; x++) if (px(x, y) == rgb9(0777)) { x0 = x; y0 = y; break; }
+            check("sprites: found display origin", x0 >= 0, 1);
+            auto at = [&](int xs, int line) { return px(x0 + 2 * xs, y0 + line); };
+            check("sprite 0 colour at (100,50)", at(100, 50) == rgb9(0711), 1);
+            check("sprite 0 over sprite 1 at (110,50)", at(110, 50) == rgb9(0711), 1);
+            check("sprite 1 colour at (118,50)", at(118, 50) == rgb9(0616), 1);
+            check("backdrop right of sprite 1", at(124, 50) == rgb9(0171), 1);
+            check("backdrop left of sprite 0", at(99, 50) == rgb9(0171), 1);
+            check("Y=49 is not shown on line 49", at(100, 49) == rgb9(0171), 1);
+            check("16 lines: line 65 shown", at(100, 65) == rgb9(0711), 1);
+            check("16 lines: line 66 not", at(100, 66) == rgb9(0171), 1);
+
+            uint8_t s0 = sreg(0);
+            check("S#0: collision, last sprite 2", s0 & 0x7F, 0x22);
+            check("S#3: collision X = 108 + 12", sreg(3), 120);
+            check("S#5: collision Y = 49 + 8", sreg(5), 57);
+            check("S#5 read cleared the coordinates", sreg(3), 0);
+
+            // CC: sprite 1 ORs its colour into sprite 0 and does not collide
+            vwr(0x7410, std::vector<uint8_t>(16, 0x42));
+            wait_frames(1); sreg(0); wait_frames(2);
+            check("CC: overlap = 8 | 2", at(110, 50) == rgb9(0616), 1);
+            check("CC: own pixels colour 2", at(118, 50) == rgb9(0116), 1);
+            check("CC: no collision", sreg(0) & 0x20, 0x00);
+
+            // Nine sprites on a line: the 9th is not shown, S#0 = 5S | 8
+            std::vector<uint8_t> sat;
+            for (int i = 0; i < 9; i++) { sat.insert(sat.end(), {99, (uint8_t)(i * 20), 0, 0}); }
+            sat.insert(sat.end(), {216, 0, 0, 0});
+            vwr(0x7600, sat);
+            std::vector<uint8_t> cols(16 * 9, 0x03);
+            vwr(0x7400, cols);
+            wait_frames(2);
+            while (!(s2() & 0x40)) tick();                                 // in the vertical blank
+            sreg(0);                                                       // F clear
+            wait_frames(1);
+            check("S#0: 9th sprite flag and number", sreg(0) & 0x5F, 0x48);
+            check("8th sprite shown", at(140, 100) == rgb9(0337), 1);
+            check("9th sprite not shown", at(160, 100) == rgb9(0171), 1);
+
+            printf("VDP sprites (G1, sprite mode 1)\n");
+            vdp_reg(1, 0x00);
+            vdp_reg(0, 0x00); vdp_reg(2, 0x06); vdp_reg(3, 0x80); vdp_reg(10, 0x00);
+            vdp_reg(4, 0x00); vdp_reg(5, 0x36); vdp_reg(11, 0x00); vdp_reg(6, 0x07);
+            vwr(0x2000, {0xF0});                                           // chars 0-7: fg 15
+            vwr(0x3800, std::vector<uint8_t>(8, 0xFF));                    // pattern 0: solid 8x8
+            vwr(0x1B00, {59, 50, 0, 6,  119, 0, 0, 3,  119, 20, 0, 3,  119, 40, 0, 3,
+                         119, 60, 0, 3,  119, 80, 0, 3,  208});
+            vdp_reg(1, 0x41);                                              // display on, 8x8 magnified
+            wait_frames(1); sreg(0);
+            wait_frames(2);
+            x0 = -1;
+            for (int y = 0; y < FH && x0 < 0; y++)
+                for (int x = 0; x < FW; x++) if (px(x, y) == rgb9(0777)) { x0 = x; y0 = y; break; }
+            save_ppm("../frames/test_sprites_m1.ppm");
+            check("mode 1: found display origin", x0 >= 0, 1);
+            check("mode 1: magnified sprite (50,60)", at(50, 60) == rgb9(0511), 1);
+            check("mode 1: magnified sprite (65,75)", at(65, 75) == rgb9(0511), 1);
+            check("mode 1: right of it (66,61)", at(66, 61) == rgb9(0171), 1);
+            check("mode 1: below it (50,77)", at(50, 77) == rgb9(0171), 1);
+            check("mode 1: 4th sprite on line 120 shown", at(60, 121) == rgb9(0337), 1);
+            check("mode 1: 5th sprite not shown", at(80, 121) == rgb9(0171), 1);
+            while (!(s2() & 0x40)) tick();
+            sreg(0);
+            wait_frames(1);
+            check("S#0: 5th sprite flag and number", sreg(0) & 0x5F, 0x45);
+
+            printf("VDP fast blink (R#1 bit 2)\n");
+            vdp_reg(1, 0x00); vdp_reg(0, 0x06); vdp_reg(8, 0x02);
+            cmd(0, 0, 0, 0, 256, 212, 0x33, 0x00, 0xC0);   wait_ce();      // page 0: colour 3
+            cmd(0, 0, 0, 256, 256, 212, 0x55, 0x00, 0xC0); wait_ce();      // page 1: colour 5
+            vdp_reg(2, 0x3F);                                              // show page 1 (blinks with 0)
+            vdp_reg(13, 0x11);                                             // 10 lines each
+            vdp_reg(1, 0x44);                                              // display on, fast blink
+            wait_frames(2);
+            save_ppm("../frames/test_fastblink.ppm");
+            {
+                // Find the display area via the left edge colour, then look
+                // at the run lengths of the page shown per line
+                int yy = -1, xx = -1;
+                for (int y = 0; y < FH && yy < 0; y++)
+                    for (int x = 0; x < FW; x++)
+                        if (px(x, y) == rgb9(0337) || px(x, y) == rgb9(0272)) { yy = y; xx = x; break; }
+                std::vector<int> runs;
+                uint32_t last = px(xx + 10, yy); int run = 0;
+                for (int l = 0; l < 150; l++) {
+                    uint32_t c = px(xx + 10, yy + l);
+                    if (c == last) run++; else { runs.push_back(run); run = 1; last = c; }
+                }
+                bool ok = runs.size() >= 5;
+                for (size_t i = 1; i < runs.size(); i++) ok = ok && runs[i] == 10;
+                printf("  page runs:"); for (int r : runs) printf(" %d", r); printf("\n");
+                check("fast blink alternates pages every 10 lines", ok, 1);
+                check("fast blink shows both pages", px(xx + 10, yy) != rgb9(0171), 1);
+            }
+            vdp_reg(13, 0x00); vdp_reg(2, 0x1F);
+
+            vdp_reg(1, 0x00); vdp_reg(8, 0x02);
+        }
 
         // Commands do nothing outside the bitmap modes on a V9938
         vdp_reg(0, 0x00);

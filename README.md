@@ -14,7 +14,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | S-3527 PSG (YM2149) | `rtl/sound/ym2149.sv` | done (port directions ignored on read, like the S-3527) |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
 | 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern |
-| V9938, 128 KB VRAM | `rtl/vdp/v9938.sv` | **bring-up only**: CPU interface, timing, interrupts, TEXT1 |
+| V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
 | RP5C01 RTC | `rtl/rp5c01.sv` | register file only, clock does not run |
 | WD2793 + 720 KB drive | `rtl/fdc_stub.sv` | **stub**: always "no disk" |
 | Keyboard (international) | `rtl/keyboard.sv` | done, no ghosting yet |
@@ -61,7 +61,12 @@ ignores.
   MiSTer menu shows.
 - **Unit test:** `make -C sim test` checks the board logic with Verilator. The
   testbench plays the CPU: slots, mapper, ROM and RAM decoding, PSG,
-  keyboard, RTC, VDP ports, frame timing, interrupts and the M1 wait state.
+  keyboard, RTC, VDP ports, frame timing, interrupts, the M1 wait state, every
+  VDP command, and sprites (pixels from a captured frame, priority, CC,
+  collision, 5th/9th sprite). Frames it captures go to `frames/test_*.ppm`.
+- **VDP timing check:** `make -C sim test-trace OPENMSX=<openMSX source>` logs
+  every command engine VRAM access and checks each one against a Python port
+  of openMSX's access slot calculator (`tools/check_cmd_timing.py`).
 - **Boot simulation:** `make -C sim run-boot` runs the whole machine on the
   system ROM in `roms/` and writes the video output to `frames/*.png`
   (git-ignored). Options: `FRAMES=1000 EVERY=50`, and `TYPE='print 1\n'` to type
@@ -82,7 +87,10 @@ ignores.
 ```
 NMS8245.sv            MiSTer glue: hps_io, PLL, T80, video mixer, OSD
 rtl/nms8245_core.sv   board logic: clocks, wait states, slots, mapper, I/O
-rtl/vdp/v9938.sv      video chip (bring-up version)
+rtl/vdp/v9938.sv      video chip: timing, display, CPU access, status
+rtl/vdp/vdp_cmd.sv    V9938 command engine
+rtl/vdp/vdp_spr.sv    sprites
+rtl/vdp/vdp_slots.svh VRAM access slot tables (generated, tools/gen_vdp_slots.py)
 rtl/keyboard.sv       PS/2 to MSX keyboard matrix
 rtl/rp5c01.sv         real time clock
 rtl/fdc_stub.sv       floppy controller placeholder
@@ -97,16 +105,41 @@ Clocks: `clk_sys` = 21.477270 MHz master clock. The CPU runs at clk/6 and the
 VDP at 1368 clocks per line. `clk_vid` = 4 x master clock, for the
 scandoubler.
 
+## V9938
+
+The VDP follows the openMSX model, which is built on measurements of real
+V9938/V9958 chips:
+
+- **Timing:** 1368 clocks per line; display line counter reset at line
+  8 + vertical adjust; display start/end, line interrupt, VR (one line early),
+  HR, F/FH (including the windows in which a status read loses the flag), FH
+  pulse with IE1 off, blink, even/odd; horizontal and vertical adjust.
+- **Display:** TEXT1, TEXT1Q, TEXT2 (blink), MULTICOLOR(Q), G1-G7, planar
+  G6/G7, table addressing by register mask (mirroring like the real chip),
+  TP, border colours of G5/G7.
+- **CPU VRAM access:** through the measured access slot tables; request
+  registered 29 clocks after the port access, 16 (18 for late slots) memory
+  cycles of lookahead, line padding, tight slots, dummy reads; a request
+  arriving while the previous one still waits is lost.
+- **Command engine:** all commands, logical operations, clipping; every access
+  at the slot openMSX computes (start delays, per-step delays, sprite
+  overhead). TR drops until the engine has taken the CPU's byte (real chip;
+  openMSX keeps it set).
+- **Sprites:** mode 1 and 2, checked one line ahead (Y + 1), attribute scan at
+  clock 182/226 + 32n, 4/8 per line, 5th/9th flag timing, collision with
+  coordinates, CC/IC/EC, G5 split colours and the fixed G7 sprite palette.
+
+Also the undocumented fast blink (R#1 bit 2). Not yet: superimpose/digitize,
+light pen/mouse.
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
-   shows as border colour only, then the TEXT1 prompt should appear.
+   (drawn by the command engine), then the TEXT1 prompt.
 2. **Z80 accuracy.** Run `zexall` and Patrik Rak's `z80test` (MEMPTR, Q flag,
    interrupt timing). Fix T80 or switch to a die-derived core.
-3. **V9938.** Build the real chip in this order: access slots (openMSX
-   `VDPAccessSlots.cc`), all display modes, sprites, then the command engine
-   with exact timing. Lost CPU writes when the CPU accesses VRAM too fast must
-   behave as on the real chip.
+3. **V9938.** Done except the items above; next is comparing whole frames
+   with openMSX screenshots of test programs.
 4. **WD2793 + drive.** Port a controller (candidate: MSX1_MiSTer
    `rtl/peripheral/FDC/WD279x`) and model the drive's rotation, index pulse and
    step rate.

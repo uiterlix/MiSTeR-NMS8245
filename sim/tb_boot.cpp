@@ -9,6 +9,7 @@
 // --out     output directory for frame_NNNN.png
 // --trace   log every opcode fetch (M1) and I/O cycle to a file
 // --type    type this text on the keyboard once BASIC is up (\n = RETURN)
+// --type-at frame at which typing starts (default 520, BASIC is up by then)
 
 #include <cstdio>
 #include <cstdint>
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
 
     std::string rom_path, out_dir = "frames", trace_path, type_text;
+    int type_at = 520;
     int frames = 300, every = 25;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -111,6 +113,7 @@ int main(int argc, char** argv) {
         else if (a == "--out") out_dir = next();
         else if (a == "--trace") trace_path = next();
         else if (a == "--type") type_text = next();
+        else if (a == "--type-at") type_at = atoi(next().c_str());
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
 
@@ -208,11 +211,11 @@ int main(int argc, char** argv) {
             y = 0;
             std::fill(fb.begin(), fb.end(), 0);
 
-            // schedule typing ~2 s after start of BASIC (frame 250 at 50 Hz)
-            if (!type_text.empty() && !typing_scheduled && frame == 250) {
+            // schedule typing once BASIC is up
+            if (!type_text.empty() && !typing_scheduled && frame == type_at) {
                 typing_scheduled = true;
                 uint64_t t = cycles;
-                const uint64_t gap = 21477270 / 15;     // ~66 ms per event
+                const uint64_t gap = 21477270 / 25;     // 40 ms per event (2 keyboard scans)
                 for (char c : type_text) {
                     uint8_t code; bool shift;
                     if (!ps2_for(c, code, shift)) continue;
