@@ -87,7 +87,31 @@ module nms8245_core
 
 	// Status
 	output        caps_led,
-	output        fdd_led
+	output        fdd_led,
+
+	// cartridges in slots 1 and 2: images in SDRAM, 2 MB per slot
+	input         cart_dl,         // download of an image
+	input         cart_dl_slot,    // 0: slot 1, 1: slot 2
+	input         cart_dl_wr,
+	input  [20:0] cart_dl_addr,
+	input   [7:0] cart_dl_data,
+	output        cart_dl_wait,
+	input   [2:0] cart1_type,      // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
+	input   [2:0] cart2_type,
+
+	input         sdram_init,
+	output [12:0] SDRAM_A,
+	output  [1:0] SDRAM_BA,
+	input  [15:0] SDRAM_DQ_I,
+	output [15:0] SDRAM_DQ_O,
+	output        SDRAM_DQ_OE,
+	output        SDRAM_DQML,
+	output        SDRAM_DQMH,
+	output        SDRAM_nCS,
+	output        SDRAM_nRAS,
+	output        SDRAM_nCAS,
+	output        SDRAM_nWE,
+	output        SDRAM_CKE
 );
 
 //----------------------------------------------------------------------------
@@ -123,8 +147,10 @@ wire mem_wr = ~cpu_mreq_n & ~cpu_wr_n;
 wire io_rd  = ~cpu_iorq_n & ~cpu_rd_n & cpu_m1_n;
 wire io_wr  = ~cpu_iorq_n & ~cpu_wr_n & cpu_m1_n;
 
-reg mem_wr_d, io_wr_d, io_rd_d;
-always @(posedge clk) {mem_wr_d, io_wr_d, io_rd_d} <= {mem_wr, io_wr, io_rd};
+reg mem_wr_d, io_wr_d, io_rd_d, mem_rd_d;
+always @(posedge clk) {mem_wr_d, io_wr_d, io_rd_d, mem_rd_d} <= {mem_wr, io_wr, io_rd, mem_rd};
+
+wire mem_rd_s  = mem_rd & ~mem_rd_d;   // first clock of a memory read
 
 wire mem_wr_s  = mem_wr & ~mem_wr_d;   // first clock of a memory write
 wire io_wr_s   = io_wr  & ~io_wr_d;    // first clock of an I/O write
@@ -365,6 +391,103 @@ v9938 vdp
 assign cpu_int_n = ~vdp_int;
 
 //----------------------------------------------------------------------------
+// Cartridge slots 1 and 2 (not expanded)
+//----------------------------------------------------------------------------
+wire sel_cart1 = (prim == 2'd1);
+wire sel_cart2 = (prim == 2'd2);
+
+wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd;
+wire [20:0] c1_off, c2_off;
+wire  [7:0] c1_scc_q, c2_scc_q;
+wire signed [10:0] c1_sound, c2_sound;
+
+cart_slot cart1
+(
+	.clk(clk),
+	.reset(reset),
+	.ce_3m58(cpu_ce_p),
+	.dl(cart_dl & ~cart_dl_slot),
+	.dl_wr(cart_dl_wr),
+	.dl_addr(cart_dl_addr),
+	.dl_data(cart_dl_data),
+	.force_type(cart1_type),
+	.sel(sel_cart1),
+	.a(cpu_a),
+	.d(cpu_dout),
+	.wr_s(mem_wr_s),
+	.rd_s(mem_rd_s),
+	.rom_rd(c1_rom_rd),
+	.rom_off(c1_off),
+	.scc_rd(c1_scc_rd),
+	.scc_q(c1_scc_q),
+	.sound(c1_sound),
+	.mtype()
+);
+
+cart_slot cart2
+(
+	.clk(clk),
+	.reset(reset),
+	.ce_3m58(cpu_ce_p),
+	.dl(cart_dl & cart_dl_slot),
+	.dl_wr(cart_dl_wr),
+	.dl_addr(cart_dl_addr),
+	.dl_data(cart_dl_data),
+	.force_type(cart2_type),
+	.sel(sel_cart2),
+	.a(cpu_a),
+	.d(cpu_dout),
+	.wr_s(mem_wr_s),
+	.rd_s(mem_rd_s),
+	.rom_rd(c2_rom_rd),
+	.rom_off(c2_off),
+	.scc_rd(c2_scc_rd),
+	.scc_q(c2_scc_q),
+	.sound(c2_sound),
+	.mtype()
+);
+
+// SDRAM: image download, or a CPU read of a cartridge ROM (started at the
+// beginning of the read; done within 7 clocks, the CPU takes the data
+// at least 12 clocks after MREQ)
+wire       cart_rd = mem_rd_s & ((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_rd));
+wire       sdr_ready, sdr_busy;
+wire [7:0] sdr_q;
+reg  [7:0] cart_q;
+
+sdram sdram
+(
+	.clk(clk),
+	.init(sdram_init),
+	.addr(cart_dl ? {3'b000, cart_dl_slot, cart_dl_addr} : {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
+	.rd(~cart_dl & cart_rd),
+	.wr(cart_dl & cart_dl_wr),
+	.din(cart_dl_data),
+	.dout(sdr_q),
+	.ready(sdr_ready),
+	.busy(sdr_busy),
+	.SDRAM_A(SDRAM_A),
+	.SDRAM_BA(SDRAM_BA),
+	.SDRAM_DQ_I(SDRAM_DQ_I),
+	.SDRAM_DQ_O(SDRAM_DQ_O),
+	.SDRAM_DQ_OE(SDRAM_DQ_OE),
+	.SDRAM_DQML(SDRAM_DQML),
+	.SDRAM_DQMH(SDRAM_DQMH),
+	.SDRAM_nCS(SDRAM_nCS),
+	.SDRAM_nRAS(SDRAM_nRAS),
+	.SDRAM_nCAS(SDRAM_nCAS),
+	.SDRAM_nWE(SDRAM_nWE),
+	.SDRAM_CKE(SDRAM_CKE)
+);
+
+assign cart_dl_wait = cart_dl & sdr_busy;
+
+always @(posedge clk) begin
+	if(cart_rd) cart_q <= 8'hFF;
+	if(sdr_ready) cart_q <= sdr_q;
+end
+
+//----------------------------------------------------------------------------
 // CPU read data
 //----------------------------------------------------------------------------
 always @(posedge clk) begin
@@ -374,6 +497,9 @@ always @(posedge clk) begin
 		else if(sel_fdcreg) cpu_din <= fdc_q;
 		else if(sel_bios | sel_sub | sel_fdcrom) cpu_din <= rom_q;
 		else if(sel_ram)    cpu_din <= ram_rd;
+		else if(sel_cart1 & c1_scc_rd) cpu_din <= c1_scc_q;
+		else if(sel_cart2 & c2_scc_rd) cpu_din <= c2_scc_q;
+		else if((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_rd)) cpu_din <= cart_q;
 	end
 	else if(io_rd) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
@@ -393,7 +519,12 @@ end
 //----------------------------------------------------------------------------
 // Audio: PSG + key click
 //----------------------------------------------------------------------------
-wire [9:0] psg_sum = psg_a + psg_b + psg_c;
-assign audio = {psg_sum, 6'd0} + (key_click ? 16'd4096 : 16'd0);
+// Signed mix: PSG channel peak = SCC channel peak (as in openMSX, where
+// both give 1.0 at full volume); clamped for two SCC cartridges at once.
+wire  [9:0] psg_sum = psg_a + psg_b + psg_c;
+wire signed [18:0] mix = $signed({1'b0, psg_sum, 4'd0}) + $signed({1'b0, psg_sum, 2'd0})     // x20
+                       + (key_click ? 19'sd2048 : 19'sd0)
+                       + (19'(c1_sound) + 19'(c2_sound)) * 19'sd20;
+assign audio = (mix > 19'sd32767) ? 16'h7FFF : (mix < -19'sd32768) ? 16'h8000 : mix[15:0];
 
 endmodule

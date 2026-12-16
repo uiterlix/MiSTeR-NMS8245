@@ -18,14 +18,14 @@ generic or "enhanced" MSX. Behaviour is checked against
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, no ghosting yet |
-| Cartridge slots 1 and 2 | | empty |
+| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below) |
 | Cassette, printer | | not yet |
 
 Memory map (from openMSX `Philips_NMS_8245.xml`):
 
 ```
 Slot 0     BIOS + BASIC        0000-7FFF  system ROM 0000-7FFF
-Slot 1/2   cartridges
+Slot 1/2   cartridges (ROM images in SDRAM)
 Slot 3-0   sub ROM             0000-3FFF  system ROM 8000-BFFF (not mirrored)
 Slot 3-1   empty
 Slot 3-2   128 KB mapper RAM   0000-FFFF
@@ -165,6 +165,28 @@ The MiSTer's SD card is slower than a real track read; if the controller
 needs a track that is still loading, its time stands still (the CPU sees
 the disk turn slightly slower).
 
+## Cartridges
+
+Load a ROM image with *Load Cartridge 1/2* in the OSD (the machine is held in
+reset while it loads, as if switched off to insert it). The images go to
+SDRAM (2 MB per slot), so an SDRAM module is needed. The mapper follows the
+OSD choice, or on *Auto* is guessed while loading the way openMSX does
+without its software database:
+
+- smaller than 64 KB: plain ROM, mirrored, placed by the routine pointers
+  of its "AB" header (BASIC ROMs of at most 16 KB: page 2 only)
+- 64 KB without a header: plain
+- otherwise the mapper whose registers are written most by `LD (nnnn),A`
+  instructions in the image: ASCII8, ASCII16, Konami, Konami SCC or, without
+  any, generic 8 KB
+
+Games that openMSX only recognises from its database may need the mapper
+set in the OSD. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
+after openMSX `SCC.cc`). PSG and SCC channels have the same full-scale level.
+
+`tools/mkcart_test.py` writes a small ASCII8 test cartridge; booting it gives
+the same screen as openMSX.
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
@@ -177,7 +199,8 @@ the disk turn slightly slower).
 5. **RTC.** Time keeping and initialisation from the MiSTer clock done
    (files get the right date). Next: saving the battery-backed memory
    (blocks 2 and 3: screen settings, password, prompt).
-6. **Cartridges, cassette, printer.**
+6. **Cartridges** done (common mappers + SCC). Next: SRAM mappers
+   (ASCII8/16 with battery RAM), SCC+, cassette, printer.
 7. **Lockstep verification.** Have openMSX log every bus cycle, have the
    simulation log the same, and diff the two.
 

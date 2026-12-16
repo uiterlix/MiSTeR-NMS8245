@@ -3,6 +3,9 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/keyboard.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/rp5c01.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/fdc/fdd_image.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/fdc/philips_fdc.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/scc.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/cart_slot.sv
 set_global_assignment -name SEARCH_PATH rtl/vdp
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/vdp_spr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/vdp_cmd.sv

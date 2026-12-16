@@ -12,6 +12,9 @@
 // --type-at frame at which typing starts (default 520, BASIC is up by then)
 // --disk    .dsk image in drive A (inserted before reset)
 // --disk-out write the image back here at the end (writes are kept in memory)
+// --cart1, --cart2  ROM image in cartridge slot 1 / 2 (loaded into SDRAM)
+// --cart1-type, --cart2-type  mapper: 0 auto (default), 1 plain, 2 ASCII8,
+//           3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
 
 #include <cstdio>
 #include <cstdint>
@@ -24,9 +27,11 @@
 #include "Vsim_system.h"
 #include "verilated.h"
 #include "sd_image.h"
+#include "sdram_model.h"
 
 static Vsim_system* top;
 static uint64_t cycles = 0;
+static SdramModel<Vsim_system> sdr;
 
 // ---------------------------------------------------------------------------
 // PNG writer (zlib only)
@@ -75,7 +80,32 @@ static bool write_png(const char* path, int w, int h, const std::vector<uint8_t>
 static void tick() {
     top->clk = 0; top->eval();
     top->clk = 1; top->eval();
+    sdr.step(top);
     cycles++;
+}
+
+// cartridge download like hps_io (machine in reset)
+static bool load_cart(int slot, const std::string& path, int type) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) { perror(path.c_str()); return false; }
+    std::vector<uint8_t> v;
+    int c;
+    while ((c = fgetc(f)) != EOF && v.size() < (2u << 20)) v.push_back((uint8_t)c);
+    fclose(f);
+    if (slot == 1) top->cart1_type = type; else top->cart2_type = type;
+    top->cart_dl = 1; top->cart_dl_slot = slot - 1;
+    for (int i = 0; i < 4; i++) tick();
+    for (uint32_t i = 0; i < v.size(); i++) {
+        top->cart_dl_addr = i; top->cart_dl_data = v[i]; top->cart_dl_wr = 1;
+        tick();
+        top->cart_dl_wr = 0;
+        tick();
+        while (top->cart_dl_wait) tick();
+    }
+    for (int i = 0; i < 4; i++) tick();
+    top->cart_dl = 0;
+    printf("cartridge %d: %s, %zu bytes\n", slot, path.c_str(), v.size());
+    return true;
 }
 
 // PS/2 set 2 codes for typing
@@ -106,7 +136,8 @@ int main(int argc, char** argv) {
 
     std::string rom_path, out_dir = "frames", trace_path, type_text;
     int type_at = 520;
-    std::string disk_path, disk_out;
+    std::string disk_path, disk_out, cart_path[2];
+    int cart_type[2] = {0, 0};
     int frames = 300, every = 25;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -126,6 +157,10 @@ int main(int argc, char** argv) {
         else if (a == "--type-at") type_at = atoi(next().c_str());
         else if (a == "--disk") disk_path = next();
         else if (a == "--disk-out") disk_out = next();
+        else if (a == "--cart1") cart_path[0] = next();
+        else if (a == "--cart2") cart_path[1] = next();
+        else if (a == "--cart1-type") cart_type[0] = atoi(next().c_str());
+        else if (a == "--cart2-type") cart_type[1] = atoi(next().c_str());
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
 
@@ -143,6 +178,9 @@ int main(int argc, char** argv) {
     // MiSTer clock: Wed 16 Dec 2026, 23:30:00 (sent once at power-up)
     top->rtc[0] = 0x16233000; top->rtc[1] = 0x00032612; top->rtc[2] = 0;
     top->reset = 1;
+    top->sdram_init = 1;
+    for (int i = 0; i < 4; i++) tick();
+    top->sdram_init = 0;
     SdImage<Vsim_system> sd;
     if (!disk_path.empty()) {
         if (!sd.load(disk_path)) { perror(disk_path.c_str()); return 2; }
@@ -153,6 +191,8 @@ int main(int argc, char** argv) {
         tick();
     }
     top->rom_wr = 0;
+    for (int s = 0; s < 2; s++)
+        if (!cart_path[s].empty() && !load_cart(s + 1, cart_path[s], cart_type[s])) return 2;
     for (int i = 0; i < 200; i++) tick();
     top->rtc[2] = 1;
     top->reset = 0;
@@ -259,6 +299,7 @@ int main(int argc, char** argv) {
     printf("simulated %.2f s (%llu clocks)\n", cycles / 21477270.0, (unsigned long long)cycles);
     if (!disk_path.empty())
         printf("disk: %llu track reads, %llu sector writes\n", (unsigned long long)sd.reads, (unsigned long long)sd.writes);
+    if (sdr.errors) printf("SDRAM: %llu protocol errors\n", (unsigned long long)sdr.errors);
     if (!disk_out.empty() && !sd.save(disk_out)) perror(disk_out.c_str());
     if (trace) fclose(trace);
     delete top;

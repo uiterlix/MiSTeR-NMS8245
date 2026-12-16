@@ -14,9 +14,11 @@
 #include "Vnms8245_core.h"
 #include "verilated.h"
 #include "sd_image.h"
+#include "sdram_model.h"
 
 static Vnms8245_core* top;
 static SdImage<Vnms8245_core> sd;
+static SdramModel<Vnms8245_core> sdr;
 static uint64_t cycles = 0;
 static int failures = 0;
 
@@ -32,6 +34,7 @@ static void tick() {
     top->clk = 1; top->eval();
     cycles++;
     sd.step(top);
+    sdr.step(top);
     if (top->ce_pix) {
         if (!top->vga_hblank && !top->vga_vblank && fx < FW && fy < FH) {
             uint8_t* p = &fb_cur[(fy * FW + fx) * 3];
@@ -115,6 +118,14 @@ static void cycle_write_fast(uint8_t p, uint8_t d) {
 }
 
 static uint8_t rd(uint16_t a)             { return cycle_read(false, a); }
+// a memory read sampled 12 clocks after MREQ, like a Z80 read cycle
+static uint8_t rd12(uint16_t a) {
+    top->cpu_a = a; top->cpu_mreq_n = 0; top->cpu_rd_n = 0;
+    ticks(12);
+    uint8_t d = top->cpu_din;
+    bus_idle(); ticks(4);
+    return d;
+}
 static void    wr(uint16_t a, uint8_t d)  { cycle_write(false, a, d); }
 static uint8_t in(uint8_t p)              { return cycle_read(true, p); }
 static void    out(uint8_t p, uint8_t d)  { cycle_write(true, p, d); }
@@ -332,6 +343,160 @@ static void test_fdc() {
     wr(0xFFFF, 0xAA);
 }
 
+//----------------------------------------------------------------------------
+// Cartridges
+//----------------------------------------------------------------------------
+static uint8_t img_val(uint32_t i) { return (uint8_t)((i >> 13) * 37 + (i & 0x1FFF) * 3 + 1); }
+static std::vector<uint8_t> make_img(uint32_t size) {
+    std::vector<uint8_t> v(size);
+    for (uint32_t i = 0; i < size; i++) v[i] = img_val(i);
+    return v;
+}
+static void put_triples(std::vector<uint8_t>& v, uint32_t at, uint16_t reg, int n) {
+    for (int k = 0; k < n; k++) { v[at + 3 * k] = 0x32; v[at + 3 * k + 1] = reg & 0xFF; v[at + 3 * k + 2] = reg >> 8; }
+}
+// download like hps_io: one byte per write, honouring the wait signal; the
+// machine is held in reset
+static void load_cart(int slot, const std::vector<uint8_t>& v, int type) {
+    if (slot == 1) top->cart1_type = type; else top->cart2_type = type;
+    top->reset = 1;
+    top->cart_dl = 1; top->cart_dl_slot = slot - 1;
+    ticks(4);
+    for (uint32_t i = 0; i < v.size(); i++) {
+        top->cart_dl_addr = i; top->cart_dl_data = v[i]; top->cart_dl_wr = 1;
+        tick();
+        top->cart_dl_wr = 0;
+        tick();
+        while (top->cart_dl_wait) tick();
+    }
+    ticks(4);
+    top->cart_dl = 0;
+    ticks(4);
+    top->reset = 0;
+    ticks(10);
+}
+static uint8_t at(const std::vector<uint8_t>& v, uint32_t block8, uint16_t a) {
+    uint32_t i = block8 * 0x2000 + (a & 0x1FFF);
+    return i < v.size() ? v[i] : 0xFF;
+}
+
+static void test_cart() {
+    printf("Cartridge: plain 16 KB ROM, header at 4000 (mirrored)\n");
+    auto p16 = make_img(0x4000);
+    p16[0] = 'A'; p16[1] = 'B'; p16[2] = 0x10; p16[3] = 0x40;
+    for (int i = 4; i < 16; i++) p16[i] = 0;
+    load_cart(1, p16, 0);
+    out(0xA8, 0x55);                       // all pages slot 1
+    check("4000 = ROM 0000", rd12(0x4000), p16[0]);
+    check("7FFF = ROM 3FFF", rd12(0x7FFF), p16[0x3FFF]);
+    check("8000 mirrors ROM 0000", rd12(0x8000), p16[0]);
+    check("0123 mirrors ROM 0123", rd12(0x0123), p16[0x123]);
+    check("E000 mirrors ROM 2000", rd12(0xE000), p16[0x2000]);
+    out(0xA8, 0x00);
+    check("slot 2 empty: FF", (out(0xA8, 0xAA), rd12(0x4000)), 0xFF);
+
+    printf("Cartridge: BASIC ROM in page 2\n");
+    auto b16 = make_img(0x4000);
+    b16[0] = 'A'; b16[1] = 'B'; for (int i = 2; i < 16; i++) b16[i] = 0; b16[8] = 0x10; b16[9] = 0x80;
+    load_cart(1, b16, 0);
+    out(0xA8, 0x55);
+    check("8000 = ROM 0000", rd12(0x8000), b16[0]);
+    check("A001 = ROM 2001", rd12(0xA001), b16[0x2001]);
+    check("4000 unmapped", rd12(0x4000), 0xFF);
+    check("C000 unmapped", rd12(0xC000), 0xFF);
+
+    printf("Cartridge: ASCII8 512 KB (guessed)\n");
+    auto a8 = make_img(0x80000);
+    put_triples(a8, 0x100, 0x6800, 5); put_triples(a8, 0x200, 0x7800, 5);
+    load_cart(1, a8, 0);
+    out(0xA8, 0x55);
+    check("reset: 4000 = block 0", rd12(0x4000), at(a8, 0, 0x4000));
+    check("reset: A000 = block 0", rd12(0xA000), at(a8, 0, 0xA000));
+    check("reset: 0000 unmapped", rd12(0x0000), 0xFF);
+    check("reset: C000 unmapped", rd12(0xC000), 0xFF);
+    wr(0x6000, 5); wr(0x6800, 6); wr(0x7000, 7); wr(0x7800, 63);
+    check("6000=5: 4000 = block 5", rd12(0x4123), at(a8, 5, 0x4123));
+    check("6800=6: 6000 = block 6", rd12(0x7FFF), at(a8, 6, 0x7FFF));
+    check("7000=7: 8000 = block 7", rd12(0x8000), at(a8, 7, 0x8000));
+    check("7800=63: A000 = block 63", rd12(0xBFFE), at(a8, 63, 0xBFFE));
+    wr(0x6000, 64 + 3);
+    check("block 67 wraps to 3 (64 blocks)", rd12(0x4000), at(a8, 3, 0x4000));
+    {
+        int bad = 0;
+        for (int k = 0; k < 64; k++) {
+            uint32_t blk = (k * 29) & 63; uint16_t a = 0x8000 + ((k * 4099) & 0x1FFF);
+            wr(0x7000, blk);
+            if (rd12(a) != at(a8, blk, a)) bad++;
+        }
+        check("64 random bank reads from SDRAM", bad, 0);
+    }
+
+    printf("Cartridge: ASCII16 (OSD choice), 128 KB\n");
+    auto a16 = make_img(0x20000);
+    load_cart(1, a16, 3);
+    out(0xA8, 0x55);
+    check("reset: 4000 = 16 KB block 0", rd12(0x6001), at(a16, 1, 0x6001));
+    wr(0x6000, 2); wr(0x7000, 7);
+    check("6000=2: 4000 = 16 KB block 2", rd12(0x4000), at(a16, 4, 0x4000));
+    check("... 6000 = its second half", rd12(0x6000), at(a16, 5, 0x6000));
+    check("7000=7: 8000 = 16 KB block 7", rd12(0xA555), at(a16, 15, 0xA555));
+    wr(0x6800, 1);
+    check("6800 is no register", rd12(0x4000), at(a16, 4, 0x4000));
+    check("0000 unmapped", rd12(0x0000), 0xFF);
+
+    printf("Cartridge: Konami 256 KB (guessed)\n");
+    auto kn = make_img(0x40000);
+    put_triples(kn, 0x300, 0x8000, 4); put_triples(kn, 0x400, 0xA000, 4);
+    load_cart(1, kn, 0);
+    out(0xA8, 0x55);
+    check("reset: 0000 = block 0 (mirror)", rd12(0x0000), at(kn, 0, 0));
+    check("reset: A000 = block 3", rd12(0xA000), at(kn, 3, 0xA000));
+    check("reset: E000 = block 3 (mirror)", rd12(0xE000), at(kn, 3, 0xE000));
+    wr(0x6000, 9); wr(0x8000, 10); wr(0xA000, 31);
+    check("6000=9", rd12(0x6000), at(kn, 9, 0x6000));
+    check("... mirrored at 2000", rd12(0x2000), at(kn, 9, 0x2000));
+    check("8000=10, mirrored at C000", rd12(0xC000), at(kn, 10, 0xC000));
+    check("A000=31", rd12(0xA000), at(kn, 31, 0xA000));
+    wr(0x4000, 12);
+    check("4000 is fixed", rd12(0x4000), at(kn, 0, 0x4000));
+
+    printf("Cartridge: Konami SCC 128 KB in slot 2 (guessed)\n");
+    auto sc = make_img(0x20000);
+    put_triples(sc, 0x500, 0x9000, 4); put_triples(sc, 0x600, 0xB000, 4);
+    load_cart(2, sc, 0);
+    out(0xA8, 0xAA);
+    check("reset: 4000 = block 2 (mirror)", rd12(0x0000), at(sc, 2, 0));
+    check("reset: 8000 = block 2", rd12(0x8000), at(sc, 2, 0x8000));
+    wr(0x5000, 4); wr(0x7000, 5); wr(0x9000, 6); wr(0xB000, 15);
+    check("5000=4", rd12(0x4000), at(sc, 4, 0x4000));
+    check("7000=5", rd12(0x6000), at(sc, 5, 0x6000));
+    check("9000=6, mirror at 0000", rd12(0x0000), at(sc, 6, 0x0000));
+    check("B000=15, mirror at 2000", rd12(0x2000), at(sc, 15, 0x2000));
+    check("SCC off: 9800 is ROM", rd12(0x9800), at(sc, 6, 0x9800));
+    wr(0x9000, 0x3F);
+    wr(0x9800, 0x40);
+    check("SCC on: wave RAM write/read", rd12(0x9800), 0x40);
+    check("SCC on: 9880 reads FF", rd12(0x9880), 0xFF);
+    check("SCC on: 9000 is a bank register", rd12(0x8000), at(sc, 0x3F & 15, 0x8000));
+    rd12(0x98E0);                          // read sets the deformation register to FF
+    wr(0x9801, 0x11);
+    check("deformation FF: waves read-only", rd12(0x9801) != 0x11, 1);
+    wr(0x98E0, 0x00);
+    wr(0x9801, 0x11);
+    check("deformation 00: waves writable", rd12(0x9801), 0x11);
+    int16_t base = (int16_t)top->audio;
+    for (int i = 0; i < 32; i++) wr(0x9800 + i, 0x7F);
+    wr(0x9880, 0x00); wr(0x9881, 0x01);    // period 256
+    wr(0x988A, 15); wr(0x988F, 0x01);      // volume 15, channel 1 on
+    ticks(300 * 6);
+    check("SCC channel 1 sounds: 0x7F*15/16 * 20", (int16_t)top->audio - base, 119 * 20);
+    wr(0x988F, 0x00);
+    ticks(300 * 6);
+    check("... and is silent when disabled", (int16_t)top->audio - base, 0);
+    out(0xA8, 0x00);
+    top->cart2_type = 0;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     top = new Vnms8245_core;
@@ -341,6 +506,9 @@ int main(int argc, char** argv) {
     top->joy2_n = 0x3F;
     top->cas_in = 0;
     top->ps2_key = 0;
+    top->sdram_init = 1;
+    ticks(4);
+    top->sdram_init = 0;
 
     // Load a recognisable 64 KB system ROM image while in reset
     top->reset = 1;
@@ -817,6 +985,7 @@ int main(int argc, char** argv) {
     check("WAIT low for one CPU clock (6 clocks)", low, 6);
 
     test_fdc();
+    test_cart();
 
     printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     delete top;

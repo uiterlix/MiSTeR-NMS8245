@@ -724,7 +724,8 @@ always @(posedge clk) begin
 	if(run && fcell < ncells && !sub[0] && !hcnt[0]) $error("display VRAM read on an even clock");
 `endif
 
-	if(hcnt == fetch_start) begin
+	if(reset) run <= 0;            // the counters restart: wait for the next line
+	else if(hcnt == fetch_start) begin
 		run  <= 1;
 		sub  <= 0;
 		fcell <= 0;

@@ -1,0 +1,292 @@
+//============================================================================
+//  Cartridge slot: ROM mappers and the Konami SCC
+//
+//  The ROM image lives in SDRAM (at most 2 MB per slot); this module maps CPU
+//  addresses of its slot to an offset in the image. Mapper behaviour follows
+//  openMSX (RomPlain, RomPageNN, RomAscii8kB, RomAscii16kB, RomKonami,
+//  RomKonamiSCC, RomGeneric8kB): eight 8 KB banks, bank numbers wrap at the
+//  ROM size like Rom8kBBlocks::setRom (Konami: mask 31), bytes past the end
+//  of the image (padding to 8/16 KB) read FF, unmapped banks read FF.
+//
+//  Type: chosen in the OSD, or guessed while the image is downloaded like
+//  openMSX RomFactory guessRomType (without its software database):
+//  - smaller than 64 KB: "AB" header with BASIC text in page 2 and at most
+//    16 KB: page 2 only; otherwise plain, mirrored, at the location
+//    RomPlain::guessLocation derives from the header's routine pointers
+//  - 64 KB without header: plain
+//  - otherwise count "LD (nnnn),A" to mapper registers and take the mapper
+//    with the most hits (ASCII8 one less; ties go to the later of ASCII8,
+//    ASCII16, generic 8 KB, Konami, Konami SCC)
+//============================================================================
+
+module cart_slot
+(
+	input             clk,
+	input             reset,          // also held during the download
+	input             ce_3m58,
+
+	// image download
+	input             dl,
+	input             dl_wr,
+	input      [20:0] dl_addr,
+	input       [7:0] dl_data,
+	input       [2:0] force_type,     // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
+
+	// CPU, slot selected
+	input             sel,
+	input      [15:0] a,
+	input       [7:0] d,
+	input             wr_s,           // first clock of a memory write
+	input             rd_s,           // first clock of a memory read
+
+	output            rom_rd,         // the address reads the image
+	output     [20:0] rom_off,
+	output            scc_rd,         // the address reads the SCC
+	output      [7:0] scc_q,
+	output signed [10:0] sound,
+	output reg  [2:0] mtype           // T_* below
+);
+
+localparam [2:0] T_NONE = 0, T_PLAIN = 1, T_PAGE2 = 2, T_ASCII8 = 3, T_ASCII16 = 4,
+                 T_KONAMI = 5, T_SCC = 6, T_GEN8 = 7;
+
+//----------------------------------------------------------------------------
+// Download: size, header bytes, mapper register write counts
+//----------------------------------------------------------------------------
+reg [21:0] size = 0;
+reg  [7:0] h0[10];                // bytes 0000-0009
+reg  [7:0] h1[10];                // bytes 4000-4009
+reg  [7:0] b8k, b16k;             // bytes at init & 1FFF and init & 3FFF
+reg  [7:0] p1, p2;                // the two bytes before the current one
+reg  [7:0] p3;
+reg [15:0] n_scc, n_kon, n_a8, n_a16;
+reg        dl_d;
+
+initial for(int i = 0; i < 10; i++) begin h0[i] = 0; h1[i] = 0; end
+
+wire [15:0] init_a = {h0[3], h0[2]};
+wire [15:0] text_a = {h0[9], h0[8]};
+
+always @(posedge clk) begin
+	dl_d <= dl;
+	if(dl & ~dl_d) begin
+		size <= 0;
+		n_scc <= 0; n_kon <= 0; n_a8 <= 0; n_a16 <= 0;
+		for(int i = 0; i < 10; i++) begin h0[i] <= 0; h1[i] <= 0; end
+	end
+	else if(dl & dl_wr) begin
+		size <= {1'b0, dl_addr} + 22'd1;
+		if(dl_addr < 21'd10) h0[dl_addr[3:0]] <= dl_data;
+		if(dl_addr >= 21'h4000 && dl_addr < 21'h400A) h1[4'(dl_addr - 21'h4000)] <= dl_data;
+		if(dl_addr[20:13] == 0 && dl_addr[12:0] == init_a[12:0]) b8k  <= dl_data;
+		if(dl_addr[20:14] == 0 && dl_addr[13:0] == init_a[13:0]) b16k <= dl_data;
+		// the triple ending at the previous byte (openMSX: i < size - 3)
+		if(dl_addr >= 21'd3 && p3 == 8'h32) begin
+			case({p1, p2})
+				16'h5000, 16'h9000, 16'hB000: n_scc <= n_scc + 16'd1;
+				16'h4000, 16'h8000, 16'hA000: n_kon <= n_kon + 16'd1;
+				16'h6800, 16'h7800:           n_a8  <= n_a8  + 16'd1;
+				16'h6000: begin n_kon <= n_kon + 16'd1; n_a8 <= n_a8 + 16'd1; n_a16 <= n_a16 + 16'd1; end
+				16'h7000: begin n_scc <= n_scc + 16'd1; n_a8 <= n_a8 + 16'd1; n_a16 <= n_a16 + 16'd1; end
+				16'h77FF:                     n_a16 <= n_a16 + 16'd1;
+				default: ;
+			endcase
+		end
+		p3 <= p2; p2 <= p1; p1 <= dl_data;
+	end
+end
+
+//----------------------------------------------------------------------------
+// Type and plain ROM location
+//----------------------------------------------------------------------------
+wire        ab0 = h0[0] == 8'h41 && h0[1] == 8'h42;
+wire        ab1 = h1[0] == 8'h41 && h1[1] == 8'h42 && size >= 22'h4010;
+
+reg  [2:0] guess;
+reg [15:0] g, best;
+reg  [7:0] c9;
+always @* begin
+	c9 = (size <= 22'h2000) ? b8k : b16k;
+	if((size <= 22'h2000 ? init_a[12:0] : {1'b0, init_a[13:0]}) < 13'd10) c9 = h0[init_a[3:0]];
+	if(size == 0) guess = T_NONE;
+	else if(size < 22'h10000) begin
+		if(size <= 22'h4000 && ab0 && text_a[15:14] == 2'b10 &&
+		   (init_a == 0 || (init_a[15:14] == 2'b10 && c9 == 8'hC9)))
+			guess = T_PAGE2;
+		else
+			guess = T_PLAIN;
+	end
+	else if(size == 22'h10000 && !ab0) guess = T_PLAIN;
+	else begin
+		guess = T_GEN8; best = 0;
+		g = (n_a8 != 0) ? n_a8 - 16'd1 : 16'd0;
+		if(g != 0 && g >= best) begin guess = T_ASCII8;  best = g; end
+		if(n_a16 != 0 && n_a16 >= best) begin guess = T_ASCII16; best = n_a16; end
+		if(n_kon != 0 && n_kon >= best) begin guess = T_KONAMI;  best = n_kon; end
+		if(n_scc != 0 && n_scc >= best) begin guess = T_SCC;     best = n_scc; end
+	end
+end
+
+always @(posedge clk)
+	if(reset) case(force_type)
+		3'd1: mtype <= (size == 0) ? T_NONE : T_PLAIN;
+		3'd2: mtype <= (size == 0) ? T_NONE : T_ASCII8;
+		3'd3: mtype <= (size == 0) ? T_NONE : T_ASCII16;
+		3'd4: mtype <= (size == 0) ? T_NONE : T_KONAMI;
+		3'd5: mtype <= (size == 0) ? T_NONE : T_SCC;
+		3'd6: mtype <= (size == 0) ? T_NONE : T_GEN8;
+		default: mtype <= guess;
+	endcase
+
+// RomPlain::guessLocation: count routine pointers per page
+reg [2:0] pg0, pg1, pg2;
+reg [1:0] first16;                 // ROM start / 16 KB
+reg [15:0] ptr;
+always @* begin
+	pg0 = 0; pg1 = 0; pg2 = 0;
+	for(int i = 0; i < 4; i++) begin
+		ptr = {h0[3 + 2 * i], h0[2 + 2 * i]};
+		if(ab0 && ptr != 0) case(ptr[15:14])
+			2'd0: pg0 = pg0 + 3'd1;
+			2'd1: pg1 = pg1 + 3'd1;
+			2'd2: pg2 = pg2 + 3'd1;
+			default: ;
+		endcase
+		ptr = {h1[3 + 2 * i], h1[2 + 2 * i]};
+		if(ab1 && ptr != 0) case(ptr[15:14])
+			2'd1: pg0 = pg0 + 3'd1;     // relative to the second 16 KB
+			2'd2: pg1 = pg1 + 3'd1;
+			2'd3: pg2 = pg2 + 3'd1;
+			default: ;
+		endcase
+	end
+	if(pg1 != 0 && pg1 >= pg0 && pg1 >= pg2) first16 = 2'd1;
+	else if(pg0 != 0 && pg0 >= pg2)          first16 = 2'd0;
+	else if(pg2 != 0)                        first16 = 2'd2;
+	else                                     first16 = 2'd0;
+end
+
+//----------------------------------------------------------------------------
+// Banks
+//----------------------------------------------------------------------------
+wire [8:0] nr8  = 9'(size[21:13]) + ((size[12:0] != 0) ? 9'd1 : 9'd0);     // 8 KB blocks
+wire [7:0] nr16 = 8'(size[21:14]) + ((size[13:0] != 0) ? 8'd1 : 8'd0);     // 16 KB blocks
+
+reg [7:0] bank[8];
+reg [7:0] bvalid;
+reg       scc_en;
+
+// Rom8kBBlocks::setRom
+function [8:0] map8(input [8:0] blk, input [8:0] nr, input [8:0] msk);
+	reg [8:0] b;
+	begin
+		b = (blk < nr) ? blk : (blk & msk);
+		map8 = (b < nr) ? {1'b1, b[7:0]} : 9'd0;
+	end
+endfunction
+
+function [8:0] map16(input [7:0] blk, input [7:0] nr);
+	reg [7:0] b;
+	begin
+		b = (blk < nr) ? blk : (blk & (nr - 8'd1));
+		map16 = (b < nr) ? {1'b1, b[6:0], 1'b0} : 9'd0;
+	end
+endfunction
+
+wire [8:0] msk8 = (mtype == T_KONAMI) ? 9'd31 : nr8 - 9'd1;
+
+reg [8:0] m;
+reg [2:0] rp;
+always @(posedge clk) begin
+	if(reset) begin
+		scc_en <= 0;
+		for(int p = 0; p < 8; p++) begin
+			m = 0;
+			case(mtype)
+				T_PLAIN: begin
+					rp = 3'(p) - {first16, 1'b0};
+					if(3'(p) >= {first16, 1'b0} && {6'd0, rp} < nr8) m = map8({6'd0, rp}, nr8, msk8);
+					else m = map8({6'd0, rp} & (nr8 - 9'd1), nr8, msk8);
+				end
+				T_PAGE2:   if(p == 4 || p == 5) m = map8(9'(p - 4), nr8, msk8);
+				T_ASCII8:  if(p >= 2 && p <= 5) m = map8(9'd0, nr8, msk8);
+				T_ASCII16: if(p >= 2 && p <= 5) begin m = map16(8'd0, nr16); m[0] = p[0]; end
+				T_KONAMI:  m = map8((p < 2) ? 9'(p) : (p >= 6) ? 9'(p - 4) : 9'(p - 2), nr8, msk8);
+				T_SCC:     m = map8((p < 2) ? 9'(p + 2) : (p >= 6) ? 9'(p - 6) : 9'(p - 2), nr8, msk8);
+				T_GEN8:    if(p >= 2 && p <= 5) m = map8(9'(p - 2), nr8, msk8);
+				default: ;
+			endcase
+			bvalid[p] <= m[8];
+			bank[p]   <= m[7:0];
+		end
+	end
+	else if(sel & wr_s) case(mtype)
+		T_ASCII8:
+			if(a[15:13] == 3'd3) begin
+				m = map8({1'b0, d}, nr8, msk8);
+				{bvalid[{1'b0, a[12:11]} + 3'd2], bank[{1'b0, a[12:11]} + 3'd2]} <= m;
+			end
+		T_ASCII16:
+			if(a[15:11] == 5'b01100 || a[15:11] == 5'b01110) begin
+				m = map16(d, nr16);
+				{bvalid[{1'b0, a[12], 1'b0} + 3'd2], bank[{1'b0, a[12], 1'b0} + 3'd2]} <= m;
+				{bvalid[{1'b0, a[12], 1'b0} + 3'd3], bank[{1'b0, a[12], 1'b0} + 3'd3]} <= {m[8], m[7:1], 1'b1};
+			end
+		T_KONAMI:
+			if(a[15:13] >= 3'd3 && a[15:13] <= 3'd5) begin
+				m = map8({1'b0, d}, nr8, msk8);
+				{bvalid[a[15:13]], bank[a[15:13]]} <= m;
+				case(a[15:13])
+					3'd3: {bvalid[1], bank[1]} <= m;
+					3'd4: {bvalid[6], bank[6]} <= m;
+					3'd5: {bvalid[7], bank[7]} <= m;
+					default: ;
+				endcase
+			end
+		T_SCC:
+			if(a >= 16'h5000 && a < 16'hC000 && !(scc_en && a[15:11] == 5'b10011)) begin
+				if(a[15:11] == 5'b10010) scc_en <= (d[5:0] == 6'h3F);
+				if(a[12:11] == 2'b10) begin
+					m = map8({1'b0, d}, nr8, msk8);
+					{bvalid[a[15:13]], bank[a[15:13]]} <= m;
+					case(a[15:13])
+						3'd2: {bvalid[6], bank[6]} <= m;
+						3'd3: {bvalid[7], bank[7]} <= m;
+						3'd4: {bvalid[0], bank[0]} <= m;
+						3'd5: {bvalid[1], bank[1]} <= m;
+						default: ;
+					endcase
+				end
+			end
+		T_GEN8:
+			if(a[15:14] == 2'b01 || a[15:14] == 2'b10) begin
+				m = map8({1'b0, d}, nr8, msk8);
+				{bvalid[a[15:13]], bank[a[15:13]]} <= m;
+			end
+		default: ;
+	endcase
+end
+
+//----------------------------------------------------------------------------
+// Reads
+//----------------------------------------------------------------------------
+wire in_scc = (mtype == T_SCC) && scc_en && a[15:11] == 5'b10011;   // 9800-9FFF
+
+assign rom_off = {bank[a[15:13]], a[12:0]};
+assign rom_rd  = sel && !in_scc && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
+assign scc_rd  = sel && in_scc;
+
+scc scc
+(
+	.clk(clk),
+	.reset(reset),
+	.ce(ce_3m58),
+	.wr(sel & wr_s & in_scc),
+	.rd(sel & rd_s & in_scc),
+	.addr(a[7:0]),
+	.din(d),
+	.dout(scc_q),
+	.sound(sound)
+);
+
+endmodule

@@ -171,7 +171,6 @@ assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
-assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = 0;
 
 assign LED_USER    = ioctl_download;
@@ -184,7 +183,7 @@ assign HDMI_FREEZE = 0;
 assign HDMI_BLACKOUT = 0;
 assign HDMI_BOB_DEINT = 0;
 
-assign AUDIO_S   = 0;
+assign AUDIO_S   = 1;
 assign AUDIO_MIX = 0;
 
 //////////////////////////////////////////////////////////////////
@@ -194,6 +193,11 @@ localparam CONF_STR = {
 	"MSX-PHILIPS-NMS8245;;",
 	"F1,ROMBIN,Load System ROM;",
 	"S0,DSK,Mount Drive A:;",
+	"-;",
+	"F2,ROMMX1MX2,Load Cartridge 1;",
+	"O46,Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K;",
+	"F3,ROMMX1MX2,Load Cartridge 2;",
+	"O79,Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K;",
 	"-;",
 	"O1,Aspect ratio,Original,Full Screen;",
 	"O23,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%;",
@@ -246,6 +250,7 @@ wire [15:0] ioctl_index;
 wire        ioctl_wr;
 wire [26:0] ioctl_addr;
 wire  [7:0] ioctl_dout;
+wire        cart_dl_wait;
 
 hps_io #(.CONF_STR(CONF_STR)) hps_io
 (
@@ -280,7 +285,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.ioctl_wr(ioctl_wr),
 	.ioctl_addr(ioctl_addr),
 	.ioctl_dout(ioctl_dout),
-	.ioctl_wait(0)
+	.ioctl_wait(cart_dl_wait)
 );
 
 //////////////////   RESET / ROM LOAD   ///////////////////
@@ -292,7 +297,11 @@ wire rom_wr       = rom_download && ioctl_wr && (ioctl_addr[26:16] == 0);
 reg rom_loaded = 0;
 always @(posedge clk_sys) if(rom_download) rom_loaded <= 1;
 
-wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded;
+// Index 2 / 3 = cartridge 1 / 2 (into SDRAM, 2 MB each); the machine is
+// held in reset while loading, like switching the power off to insert one
+wire cart_download = ioctl_download && (ioctl_index[5:0] == 6'd2 || ioctl_index[5:0] == 6'd3);
+
+wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded | cart_download;
 
 //////////////////   MACHINE   ///////////////////
 
@@ -391,7 +400,61 @@ nms8245_core core
 	.audio(AUDIO_L),
 
 	.caps_led(caps_led),
-	.fdd_led(fdd_led)
+	.fdd_led(fdd_led),
+
+	.cart_dl(cart_download),
+	.cart_dl_slot(ioctl_index[5:0] == 6'd3),
+	.cart_dl_wr(ioctl_wr && ioctl_addr[26:21] == 0),
+	.cart_dl_addr(ioctl_addr[20:0]),
+	.cart_dl_data(ioctl_dout),
+	.cart_dl_wait(cart_dl_wait),
+	.cart1_type(status[6:4]),
+	.cart2_type(status[9:7]),
+
+	.sdram_init(~locked),
+	.SDRAM_A(SDRAM_A),
+	.SDRAM_BA(SDRAM_BA),
+	.SDRAM_DQ_I(SDRAM_DQ),
+	.SDRAM_DQ_O(sdram_dq_o),
+	.SDRAM_DQ_OE(sdram_dq_oe),
+	.SDRAM_DQML(SDRAM_DQML),
+	.SDRAM_DQMH(SDRAM_DQMH),
+	.SDRAM_nCS(SDRAM_nCS),
+	.SDRAM_nRAS(SDRAM_nRAS),
+	.SDRAM_nCAS(SDRAM_nCAS),
+	.SDRAM_nWE(SDRAM_nWE),
+	.SDRAM_CKE(SDRAM_CKE)
+);
+
+wire [15:0] sdram_dq_o;
+wire        sdram_dq_oe;
+assign SDRAM_DQ = sdram_dq_oe ? sdram_dq_o : 16'hZZZZ;
+
+// SDRAM clock: the inverted system clock, so the chip samples commands and
+// data half a clock after the controller sets them
+altddio_out
+#(
+	.extend_oe_disable("OFF"),
+	.intended_device_family("Cyclone V"),
+	.invert_output("OFF"),
+	.lpm_hint("UNUSED"),
+	.lpm_type("altddio_out"),
+	.oe_reg("UNREGISTERED"),
+	.power_up_high("OFF"),
+	.width(1)
+)
+sdramclk_ddr
+(
+	.datain_h(1'b0),
+	.datain_l(1'b1),
+	.outclock(clk_sys),
+	.dataout(SDRAM_CLK),
+	.aclr(1'b0),
+	.aset(1'b0),
+	.oe(1'b1),
+	.outclocken(1'b1),
+	.sclr(1'b0),
+	.sset(1'b0)
 );
 
 assign AUDIO_R = AUDIO_L;

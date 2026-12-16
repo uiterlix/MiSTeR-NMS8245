@@ -36,6 +36,26 @@ module sim_system
 	input         sd_buff_wr,
 	output        fdd_led,
 
+	input         cart_dl,
+	input         cart_dl_slot,
+	input         cart_dl_wr,
+	input  [20:0] cart_dl_addr,
+	input   [7:0] cart_dl_data,
+	output        cart_dl_wait,
+	input   [2:0] cart1_type,
+	input   [2:0] cart2_type,
+	input         sdram_init,
+	output [12:0] SDRAM_A,
+	output  [1:0] SDRAM_BA,
+	input  [15:0] SDRAM_DQ_I,
+	output [15:0] SDRAM_DQ_O,
+	output        SDRAM_DQ_OE,
+	output        SDRAM_DQML,
+	output        SDRAM_DQMH,
+	output        SDRAM_nRAS,
+	output        SDRAM_nCAS,
+	output        SDRAM_nWE,
+
 	output        ce_pix,
 	output  [7:0] r,
 	output  [7:0] g,
@@ -180,7 +200,29 @@ nms8245_core core
 	.audio(audio),
 
 	.caps_led(),
-	.fdd_led(fdd_led)
+	.fdd_led(fdd_led),
+
+	.cart_dl(cart_dl),
+	.cart_dl_slot(cart_dl_slot),
+	.cart_dl_wr(cart_dl_wr),
+	.cart_dl_addr(cart_dl_addr),
+	.cart_dl_data(cart_dl_data),
+	.cart_dl_wait(cart_dl_wait),
+	.cart1_type(cart1_type),
+	.cart2_type(cart2_type),
+	.sdram_init(sdram_init),
+	.SDRAM_A(SDRAM_A),
+	.SDRAM_BA(SDRAM_BA),
+	.SDRAM_DQ_I(SDRAM_DQ_I),
+	.SDRAM_DQ_O(SDRAM_DQ_O),
+	.SDRAM_DQ_OE(SDRAM_DQ_OE),
+	.SDRAM_DQML(SDRAM_DQML),
+	.SDRAM_DQMH(SDRAM_DQMH),
+	.SDRAM_nCS(),
+	.SDRAM_nRAS(SDRAM_nRAS),
+	.SDRAM_nCAS(SDRAM_nCAS),
+	.SDRAM_nWE(SDRAM_nWE),
+	.SDRAM_CKE()
 );
 
 assign cpu_clk_o  = cpu_clk;
