@@ -216,21 +216,32 @@ end
 
 // Power-on RAM pattern as measured on a real 8245 (openMSX initialContent):
 // (00 FF) x 128 followed by (FF 00) x 128, repeating every 512 bytes.
+//
+// Initialising 128 KB of block RAM is impractically slow in Quartus 17, so
+// a 1-bit "written" flag per byte (block RAM powers up as 0) selects between
+// the stored byte and the pattern. Like DRAM, a reset does not clear it.
 reg [7:0] ram[131072];
-// (Nested loops: Quartus allows at most 5000 iterations per loop.)
-initial begin
-	integer blk, ofs;
-	for(blk = 0; blk < 256; blk = blk + 1)
-		for(ofs = 0; ofs < 512; ofs = ofs + 1)
-			ram[blk * 512 + ofs] = (ofs[0] ^ ofs[8]) ? 8'hFF : 8'h00;
-end
+reg       ram_written[131072];
+
+`ifdef VERILATOR
+initial for(int i = 0; i < 131072; i++) ram_written[i] = 1'b0;
+`endif
 
 reg  [7:0] ram_q;
+reg        ram_wq;
+reg        ram_pat;
 wire [16:0] ram_a = {mapper[page], cpu_a[13:0]};
 always @(posedge clk) begin
-	if(mem_wr_s & sel_ram) ram[ram_a] <= cpu_dout;
-	ram_q <= ram[ram_a];
+	if(mem_wr_s & sel_ram) begin
+		ram[ram_a]         <= cpu_dout;
+		ram_written[ram_a] <= 1'b1;
+	end
+	ram_q   <= ram[ram_a];
+	ram_wq  <= ram_written[ram_a];
+	ram_pat <= ram_a[0] ^ ram_a[8];
 end
+
+wire [7:0] ram_rd = ram_wq ? ram_q : {8{ram_pat}};
 
 //----------------------------------------------------------------------------
 // WD2793 floppy controller (placeholder: no drive, see fdc_stub.sv)
@@ -343,7 +354,7 @@ always @(posedge clk) begin
 		if(sel_sslot)       cpu_din <= ~sslot3;
 		else if(sel_fdcreg) cpu_din <= fdc_q;
 		else if(sel_bios | sel_sub | sel_fdcrom) cpu_din <= rom_q;
-		else if(sel_ram)    cpu_din <= ram_q;
+		else if(sel_ram)    cpu_din <= ram_rd;
 	end
 	else if(io_rd) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
