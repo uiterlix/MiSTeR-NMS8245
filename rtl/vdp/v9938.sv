@@ -17,7 +17,7 @@
 //      (vdp_slots.svh); a request that arrives while the previous one is
 //      still waiting is lost, like on the real chip
 //
-//  Not yet implemented: sprites, command engine, fast blink (R#1 bit 2),
+//  Not yet implemented: sprites, fast blink (R#1 bit 2),
 //  superimpose / digitize, light pen, mouse.
 //
 //  This program is free software; you can redistribute it and/or modify it
@@ -210,12 +210,15 @@ reg        req_dly_run[2];
 reg  [4:0] req_dly[2];
 reg        req_dly_read[2];
 reg  [7:0] req_dly_data[2];
+reg        req_dly_def[2];       // registration deferred by one clock
 wire       req_ch = req_dly_run[0];      // channel for a new request
 
 reg        req_busy;
 reg        req_read;
 reg  [7:0] req_data;
 reg signed [8:0] req_wait;       // distance in memory cycles, see mem_inc
+reg  [5:0] req_ticks;            // distance in clocks
+reg        req_any;              // the first slot ignoring 'tight' has passed
 reg  [1:0] rd_pipe;
 
 wire [16:0] cpu_logical = {R[14][2:0], vptr};
@@ -236,8 +239,24 @@ wire signed [2:0] mem_inc = 3'sd1 - $signed({1'b0, pad_next});
 
 wire req_go = req_busy && is_slot && !is_tight && (req_wait >= (is_late ? 9'sd18 : 9'sd16));
 
+// Would the pending request be served in the next clock?
+wire is_slot_next  = use_off    ? SLOT_OFF[hnext]    : use_spron ? SLOT_SPRON[hnext] :
+                     use_sproff ? SLOT_SPROFF[hnext] : use_text  ? SLOT_TEXT[hnext]  : SLOT_CHAR[hnext];
+wire is_tight_next = use_sproff & TIGHT_SPROFF[hnext];
+wire is_late_next  = use_spron ? LATE_SPRON[hnext] : use_char ? LATE_CHAR[hnext] : 1'b0;
+wire req_go_next   = req_busy && !req_go && is_slot_next && !is_tight_next &&
+                     (req_wait + mem_inc >= (is_late_next ? 9'sd18 : 9'sd16));
+
+// The slot the request would get if the CPU could use every slot. When that
+// is a tight slot and the request came 18 to 21 clocks before it, the VDP
+// spends it on a dummy read, which the command engine then cannot use
+// (openMSX DUMMY_WINDOW_LO/HI).
+wire req_first = req_busy && !req_any && is_slot && (req_wait >= (is_late ? 9'sd18 : 9'sd16));
+wire cpu_dummy = req_first && is_tight && req_ticks >= 6'd18 && req_ticks < 6'd22;
+
 task start_request(input is_read);
 	req_dly_run[req_ch]  <= 1;
+	req_dly_def[req_ch]  <= 0;
 	req_dly[req_ch]      <= 0;
 	req_dly_read[req_ch] <= is_read;
 	req_dly_data[req_ch] <= din;
@@ -249,6 +268,11 @@ endtask
 task reg_write(input [5:0] n, input [7:0] v);
 	if(n < 6'd47) begin
 		R[n] <= v;
+		if(n >= 6'd32) begin
+			cmd_we  <= 1;
+			cmd_idx <= n - 6'd32;
+			cmd_val <= v;
+		end
 		if(n == 6'd0 && !v[4]) FH <= 0;            // clearing IE1 drops FH
 		if(n == 6'd16) pal_first <= 0;
 		if(n == 6'd13) begin
@@ -266,16 +290,57 @@ localparam FH_LOST_BEFORE = 21, FH_LOST_AFTER = 6;
 wire       f_rd  = F  & (f_age  >= F_LOST_AFTER);
 wire       fh_rd = R[0][4] ? (FH & (fh_age >= FH_LOST_AFTER)) : (fh_pulse != 0);
 wire       VR = vr;
+
+//============================================================================
+// Command engine
+//============================================================================
+reg        cmd_we;
+reg  [3:0] cmd_idx;
+reg  [7:0] cmd_val;
+wire       cmd_acc, cmd_acc_we, cmd_ce, cmd_tr, cmd_bd;
+wire [16:0] cmd_addr;
+wire [7:0] cmd_wdata, cmd_col;
+wire [9:0] cmd_asx;
+reg        s7_read, s9_read;
+
+vdp_cmd cmd
+(
+	.clk(clk),
+	.reset(reset),
+	.reg_we(cmd_we),
+	.reg_idx(cmd_idx),
+	.reg_val(cmd_val),
+	.s7_read(s7_read),
+	.s9_read(s9_read),
+	.g4(md_g4), .g5(md_g5), .g6(md_g6), .g7(md_g7),
+	.is_slot(is_slot),
+	.is_tight(is_tight),
+	.extra(use_spron),
+	.mem_inc(mem_inc),
+	.cpu_go(req_go | cpu_dummy),
+	.acc(cmd_acc),
+	.acc_we(cmd_acc_we),
+	.acc_addr(cmd_addr),
+	.acc_wdata(cmd_wdata),
+	.acc_q(va_q),
+	.ce(cmd_ce),
+	.tr(cmd_tr),
+	.bd(cmd_bd),
+	.col(cmd_col),
+	.asx(cmd_asx)
+);
 wire       HR = (hcnt >= right_border) || (hcnt < left_sprites);
 reg  [7:0] status;
 always @* begin
 	case(R[15][3:0])
 		4'd0: status = {f_rd, 1'b0, 1'b0, 5'h1F};
 		4'd1: status = {1'b0, 1'b0, 5'b00000, fh_rd};       // ID 0 = V9938
-		4'd2: status = {1'b1, VR, HR, 1'b0, 2'b11, eo_field, 1'b0};
+		4'd2: status = {cmd_tr, VR, HR, cmd_bd, 2'b11, eo_field, cmd_ce};
 		4'd4: status = 8'hFE;
 		4'd6: status = 8'hFC;
-		4'd9: status = 8'hFE;
+		4'd7: status = cmd_col;
+		4'd8: status = cmd_asx[7:0];
+		4'd9: status = {7'h7F, cmd_asx[8]};
 		default: status = 8'h00;
 	endcase
 end
@@ -296,7 +361,18 @@ assign int_n = ~irq;
 //============================================================================
 always @(posedge clk) begin
 	va_we   <= 0;
+	cmd_we  <= 0;
+	s7_read <= 0;
+	s9_read <= 0;
 	rd_pipe <= {rd_pipe[0], 1'b0};
+
+	// Command engine access (never in the clock of a CPU access: slots are
+	// at least 6 clocks apart and the CPU has priority in a slot)
+	if(cmd_acc) begin
+		va_addr  <= cmd_addr;
+		va_we    <= cmd_acc_we;
+		va_wdata <= cmd_wdata;
+	end
 	if(rd_pipe[1]) cpu_data <= va_q;
 
 	if(reset) begin
@@ -321,6 +397,8 @@ always @(posedge clk) begin
 		slot_area   <= 0;
 		req_dly_run[0] <= 0;
 		req_dly_run[1] <= 0;
+		req_dly_def[0] <= 0;
+		req_dly_def[1] <= 0;
 		req_busy    <= 0;
 		rd_pipe     <= 0;
 		too_fast    <= 0;
@@ -387,24 +465,10 @@ always @(posedge clk) begin
 		//------------------------------------------------------------------
 		// CPU VRAM requests
 		//------------------------------------------------------------------
-		for(int c = 0; c < 2; c++) begin
-			if(req_dly_run[c]) begin
-				if(req_dly[c] == REQ_DELAY - 1) begin
-					req_dly_run[c] <= 0;
-					if(req_busy) too_fast <= 1;           // request lost
-					else begin
-						req_busy <= 1;
-						req_read <= req_dly_read[c];
-						req_data <= req_dly_data[c];
-						req_wait <= 0;
-					end
-				end
-				else req_dly[c] <= req_dly[c] + 1'd1;
-			end
-		end
-
 		if(req_busy) begin
 			if(req_wait < 9'sd200) req_wait <= req_wait + mem_inc;
+			if(req_ticks != 6'h3F) req_ticks <= req_ticks + 1'd1;
+			if(req_first) req_any <= 1;
 			if(req_go) begin
 				req_busy <= 0;
 				if(!mxc) begin
@@ -418,6 +482,33 @@ always @(posedge clk) begin
 				else if(req_read) cpu_data <= 8'hFF;      // no expansion VRAM
 				vptr <= vptr + 1'd1;
 				if(vptr == 14'h3FFF && md_v9938) R[14][2:0] <= R[14][2:0] + 1'd1;
+			end
+		end
+
+		// Registration. The single request buffer is free again one memory
+		// cycle after a plain slot's access, but already one cycle before a
+		// late slot's access (openMSX VDP::cpuRequestIsTooEarly).
+		for(int c = 0; c < 2; c++) begin
+			if(req_dly_run[c]) begin
+				if(req_dly[c] == REQ_DELAY - 1) begin
+					if(!req_busy || (req_go && is_late)) begin
+						req_dly_run[c] <= 0;
+						req_busy  <= 1;
+						req_read  <= req_dly_read[c];
+						req_data  <= req_dly_data[c];
+						req_wait  <= mem_inc + (req_dly_def[c] ? 3'sd1 : 3'sd0);
+						req_ticks <= req_dly_def[c] ? 6'd2 : 6'd1;
+						req_any   <= 0;
+					end
+					else if(req_go_next && is_late_next && !req_dly_def[c]) begin
+						req_dly_def[c] <= 1;              // take it one clock later
+					end
+					else begin
+						req_dly_run[c] <= 0;
+						too_fast <= 1;                    // request lost
+					end
+				end
+				else req_dly[c] <= req_dly[c] + 1'd1;
 			end
 		end
 
@@ -478,6 +569,8 @@ always @(posedge clk) begin
 						F      <= 0;
 						s0_age <= 0;
 					end
+					if(R[15][3:0] == 4'd7) s7_read <= 1;
+					if(R[15][3:0] == 4'd9) s9_read <= 1;
 					if(R[15][3:0] == 4'd1 && R[0][4]) begin
 						FH     <= 0;
 						s1_age <= 0;
@@ -488,6 +581,18 @@ always @(posedge clk) begin
 		end
 	end
 end
+
+`ifdef CMD_TRACE
+// Simulation only: log command engine accesses for tools/check_cmd_timing.py
+reg [63:0] trace_tick = 0;
+always @(posedge clk) begin
+	trace_tick <= trace_tick + 1'd1;
+	if(cmd_we && cmd_idx == 4'd14) $display("CMDSTART %0d %0d", trace_tick - 1, cmd_val);
+	if(cmd.ce && cmd.wait_xfer && cmd.transfer) $display("CMDSTART %0d xfer", trace_tick);
+	if(cmd.go) $display("CMDGO %0d %0d %0d %0d %0d", trace_tick, hcnt, cmd.step,
+	                    use_off ? 0 : use_sproff ? 1 : use_spron ? 2 : 3, is_tight);
+end
+`endif
 
 //============================================================================
 // Display: fetch sequencer

@@ -252,8 +252,137 @@ int main(int argc, char** argv) {
     vdp_reg(15, 1);
     check("S#1 ID = V9938", in(0x99) & 0x3E, 0x00);
     vdp_reg(15, 2);
-    check("S#2 TR set, CE clear", in(0x99) & 0x81, 0x80);
+    check("S#2 TR, CE clear after reset", in(0x99) & 0x81, 0x00);
     vdp_reg(15, 0);
+
+    printf("VDP command engine (G4, display off)\n");
+    {
+        vdp_reg(0, 0x06); vdp_reg(1, 0x00); vdp_reg(8, 0x02);   // G4, screen off, sprites off
+        vdp_reg(14, 0x00);
+        auto cmd = [](int sx, int sy, int dx, int dy, int nx, int ny, uint8_t col, uint8_t arg, uint8_t op) {
+            uint16_t v[] = { (uint16_t)sx, (uint16_t)sy, (uint16_t)dx, (uint16_t)dy, (uint16_t)nx, (uint16_t)ny };
+            for (int i = 0; i < 6; i++) { vdp_reg(32 + 2 * i, v[i] & 0xFF); vdp_reg(33 + 2 * i, v[i] >> 8); }
+            vdp_reg(44, col); vdp_reg(45, arg); vdp_reg(46, op);
+        };
+        auto s2 = []() { vdp_reg(15, 2); uint8_t v = in(0x99); vdp_reg(15, 0); return v; };
+        auto wait_ce = [&]() {
+            uint64_t t0 = cycles;
+            for (int i = 0; i < 20000; i++) if (!(s2() & 1)) return cycles - t0;
+            return (uint64_t)0;
+        };
+        auto wait_tr = [&]() { for (int i = 0; i < 2000; i++) if (s2() & 0x80) return true; return false; };
+        auto sreg = [](int r) { vdp_reg(15, r); uint8_t v = in(0x99); vdp_reg(15, 0); return v; };
+        auto rd = [&](uint32_t a) { vdp_reg(14, a >> 14); uint8_t v = vram_rd((a >> 8) & 0x3F, a & 0xFF); vdp_reg(14, 0); return v; };
+
+        cmd(0, 0, 10, 5, 20, 3, 0xAB, 0x00, 0xC0);                      // HMMV
+        check("HMMV: CE set while running", s2() & 1, 1);
+        wait_ce();
+        check("HMMV: first byte", rd(5 * 128 + 5), 0xAB);
+        check("HMMV: last byte of a line", rd(5 * 128 + 14), 0xAB);
+        check("HMMV: right of the area", rd(5 * 128 + 15), 0x00);
+        check("HMMV: last line", rd(7 * 128 + 5), 0xAB);
+        check("HMMV: below the area", rd(8 * 128 + 5), 0x00);
+
+        cmd(0, 0, 11, 5, 1, 1, 0x0F, 0x00, 0x83);                        // LMMV XOR
+        wait_ce();
+        check("LMMV XOR on an odd pixel", rd(5 * 128 + 5), 0xA4);
+        cmd(0, 0, 10, 5, 1, 1, 0x00, 0x00, 0x88);                        // LMMV TIMP colour 0
+        wait_ce();
+        check("LMMV TIMP with colour 0 writes nothing", rd(5 * 128 + 5), 0xA4);
+
+        cmd(10, 5, 40, 20, 2, 1, 0, 0x00, 0x90);                         // LMMM
+        wait_ce();
+        check("LMMM", rd(20 * 128 + 20), 0xA4);
+        cmd(11, 5, 40, 21, 1, 1, 0, 0x00, 0x90);
+        wait_ce();
+        check("LMMM odd -> even pixel", rd(21 * 128 + 20), 0x40);
+
+        cmd(0, 0, 0, 100, 7, 3, 0x05, 0x00, 0x70);                       // LINE
+        wait_ce();
+        check("LINE (0,100)-(1,100)", rd(100 * 128 + 0), 0x55);
+        check("LINE nothing at (2,100)", rd(100 * 128 + 1), 0x00);
+        check("LINE (2,101)-(3,101)", rd(101 * 128 + 1), 0x55);
+        check("LINE (6,103)-(7,103)", rd(103 * 128 + 3), 0x55);
+        check("LINE stops after NX+1 pixels", rd(103 * 128 + 4), 0x00);
+
+        sreg(9);                                                         // clear BD
+        cmd(0, 5, 0, 0, 0, 0, 0x0A, 0x00, 0x60);                         // SRCH colour A
+        wait_ce();
+        check("SRCH found: BD", s2() & 0x10, 0x10);
+        check("SRCH found: S#8", sreg(8), 10);
+        check("SRCH found: S#9", sreg(9), 0xFE);
+        cmd(0, 5, 0, 0, 0, 0, 0x07, 0x00, 0x60);                         // SRCH colour 7
+        wait_ce();
+        check("SRCH not found: BD clear", s2() & 0x10, 0x00);
+        check("SRCH not found: S#8 (X = 256)", sreg(8), 0x00);
+        check("SRCH not found: S#9", sreg(9), 0xFF);
+
+        cmd(11, 5, 0, 0, 0, 0, 0x00, 0x00, 0x40);                        // POINT
+        wait_ce();
+        check("POINT -> S#7", sreg(7), 0x04);
+
+        cmd(0, 0, 3, 200, 0, 0, 0x09, 0x00, 0x50);                       // PSET
+        wait_ce();
+        check("PSET", rd(200 * 128 + 1), 0x09);
+
+        cmd(0, 0, 0, 210, 4, 1, 0x12, 0x00, 0xF0);                       // HMMC, first byte in R#44
+        check("HMMC: TR for the next byte", wait_tr(), 1);
+        vdp_reg(44, 0x34);
+        check("HMMC: done after 2 bytes", wait_ce() != 0, 1);
+        check("HMMC byte 1", rd(210 * 128 + 0), 0x12);
+        check("HMMC byte 2", rd(210 * 128 + 1), 0x34);
+
+        cmd(0, 0, 0, 211, 2, 1, 0x07, 0x00, 0xB0);                       // LMMC
+        check("LMMC: TR for the next pixel", wait_tr(), 1);
+        vdp_reg(44, 0x08);
+        check("LMMC: done after 2 pixels", wait_ce() != 0, 1);
+        check("LMMC", rd(211 * 128 + 0), 0x78);
+
+        cmd(0, 211, 0, 0, 2, 1, 0x00, 0x00, 0xA0);                       // LMCM
+        check("LMCM: TR for pixel 1", wait_tr(), 1);
+        check("LMCM pixel 1", sreg(7), 0x07);
+        check("LMCM: TR for pixel 2", wait_tr(), 1);
+        check("LMCM pixel 2", sreg(7), 0x08);
+        check("LMCM: done", s2() & 1, 0);
+
+        cmd(0, 0, 200, 5, 0, 0, 0x0C, 0x00, 0x50);                       // PSET (200,5)
+        wait_ce();
+        cmd(0, 5, 190, 300, 0, 1, 0x00, 0x00, 0xE0);                     // YMMM line 5 -> 300 from x=190
+        wait_ce();
+        check("YMMM copies right part of the line", rd(300 * 128 + 100), 0xC0);
+        check("YMMM leaves the left part", rd(300 * 128 + 94), 0x00);
+
+        // Timing: HMMV with the screen off takes the first slot >= 46 memory
+        // cycles after the previous write, 104 at the end of a line
+        cmd(0, 0, 0, 400, 256, 4, 0x11, 0x00, 0xC0);                     // 128 bytes x 4 lines
+        uint64_t t = wait_ce();
+        printf("  HMMV 128x4 bytes took %llu clocks (%.1f per byte)\n", (unsigned long long)t, t / 512.0);
+        check("HMMV 128x4 timing plausible", t > 512 * 46 && t < 512 * 60, 1);
+        check("HMMV big fill", rd(403 * 128 + 127), 0x11);
+
+        // Same with the display on: sprites off (tight slots, padding) and
+        // sprites on (every step one cycle longer)
+        vdp_reg(1, 0x40);
+        for (int spr = 0; spr < 2; spr++) {
+            vdp_reg(8, spr ? 0x00 : 0x02);
+            cmd(0, 0, 0, 400, 256, 8, 0x22, 0x00, 0xC0);                 // HMMV
+            uint64_t th = wait_ce();
+            cmd(0, 400, 0, 600, 128, 8, 0x00, 0x00, 0x90);               // LMMM
+            uint64_t tl = wait_ce();
+            cmd(0, 600, 0, 700, 256, 8, 0x00, 0x00, 0xD0);               // HMMM
+            uint64_t tm = wait_ce();
+            printf("  display on, sprites %s: HMMV %.1f, LMMM %.1f, HMMM %.1f clocks per byte/pixel\n",
+                   spr ? "on " : "off", th / 1024.0, tl / 1024.0, tm / 1024.0);
+            check(spr ? "copy chain, sprites on" : "copy chain, sprites off", rd(707 * 128 + 63), 0x22);
+        }
+        vdp_reg(1, 0x00); vdp_reg(8, 0x02);
+
+        // Commands do nothing outside the bitmap modes on a V9938
+        vdp_reg(0, 0x00);
+        cmd(0, 0, 0, 0, 2, 1, 0x55, 0x00, 0xC0);
+        check("no command in G1", s2() & 1, 0);
+        vdp_reg(8, 0x00);
+    }
 
     printf("VDP frame timing and interrupts\n");
     vdp_reg(1, 0x60);                      // display on, IE0

@@ -46,3 +46,5 @@ roms/
 *.bin
 
 .DS_Store
+sim/obj_trace/
+sim/trace.log
