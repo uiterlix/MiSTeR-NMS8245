@@ -217,9 +217,12 @@ end
 // Power-on RAM pattern as measured on a real 8245 (openMSX initialContent):
 // (00 FF) x 128 followed by (FF 00) x 128, repeating every 512 bytes.
 reg [7:0] ram[131072];
+// (Nested loops: Quartus allows at most 5000 iterations per loop.)
 initial begin
-	integer i;
-	for(i = 0; i < 131072; i = i + 1) ram[i] = (i[0] ^ i[8]) ? 8'hFF : 8'h00;
+	integer blk, ofs;
+	for(blk = 0; blk < 256; blk = blk + 1)
+		for(ofs = 0; ofs < 512; ofs = ofs + 1)
+			ram[blk * 512 + ofs] = (ofs[0] ^ ofs[8]) ? 8'hFF : 8'h00;
 end
 
 reg  [7:0] ram_q;
