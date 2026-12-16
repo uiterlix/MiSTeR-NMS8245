@@ -64,10 +64,14 @@ reg  [8:0] palette[16];     // {R[2:0], G[2:0], B[2:0]}
 reg        F, FH;
 
 // Standard MSX2 palette (V9938 power-on values are set by the BIOS anyway)
-localparam [8:0] PAL_INIT[16] = '{
-	9'o000, 9'o000, 9'o161, 9'o373, 9'o117, 9'o237, 9'o511, 9'o267,
-	9'o711, 9'o733, 9'o661, 9'o664, 9'o141, 9'o625, 9'o555, 9'o777
-};
+function [8:0] pal_init(input [3:0] i);
+	case(i)
+		 0: pal_init = 9'o000;  1: pal_init = 9'o000;  2: pal_init = 9'o161;  3: pal_init = 9'o373;
+		 4: pal_init = 9'o117;  5: pal_init = 9'o237;  6: pal_init = 9'o511;  7: pal_init = 9'o267;
+		 8: pal_init = 9'o711;  9: pal_init = 9'o733; 10: pal_init = 9'o661; 11: pal_init = 9'o664;
+		12: pal_init = 9'o141; 13: pal_init = 9'o625; 14: pal_init = 9'o555; 15: pal_init = 9'o777;
+	endcase
+endfunction
 
 //----------------------------------------------------------------------------
 // VRAM: port A = CPU, port B = display
@@ -138,7 +142,7 @@ always @(posedge clk) begin
 
 	if(reset) begin
 		for(int i = 0; i < 48; i++) R[i] <= 8'h00;
-		for(int i = 0; i < 16; i++) palette[i] <= PAL_INIT[i];
+		for(int i = 0; i < 16; i++) palette[i] <= pal_init(i);
 		vaddr     <= 0;
 		first     <= 0;
 		pal_first <= 0;
