@@ -1,0 +1,417 @@
+//============================================================================
+//  Philips NMS 8245 (MSX2) for MiSTer
+//
+//  Goal: a faithful replica of one specific machine, verified against
+//  openMSX and real hardware measurements. See README.md.
+//
+//  This program is free software; you can redistribute it and/or modify it
+//  under the terms of the GNU General Public License as published by the Free
+//  Software Foundation; either version 2 of the License, or (at your option)
+//  any later version.
+//============================================================================
+
+module emu
+(
+	//Master input clock
+	input         CLK_50M,
+
+	//Async reset from top-level module.
+	//Can be used as initial reset.
+	input         RESET,
+
+	//Must be passed to hps_io module
+	inout  [48:0] HPS_BUS,
+
+	//Base video clock. Usually equals to CLK_SYS.
+	output        CLK_VIDEO,
+
+	//Multiple resolutions are supported using different CE_PIXEL rates.
+	//Must be based on CLK_VIDEO
+	output        CE_PIXEL,
+
+	//Video aspect ratio for HDMI. Most retro systems have ratio 4:3.
+	//if VIDEO_ARX[12] or VIDEO_ARY[12] is set then [11:0] contains scaled size instead of aspect ratio.
+	output [12:0] VIDEO_ARX,
+	output [12:0] VIDEO_ARY,
+
+	output  [7:0] VGA_R,
+	output  [7:0] VGA_G,
+	output  [7:0] VGA_B,
+	output        VGA_HS,
+	output        VGA_VS,
+	output        VGA_DE,    // = ~(VBlank | HBlank)
+	output        VGA_F1,
+	output [1:0]  VGA_SL,
+	output        VGA_SCALER, // Force VGA scaler
+	output        VGA_DISABLE, // analog out is off
+
+	input  [11:0] HDMI_WIDTH,
+	input  [11:0] HDMI_HEIGHT,
+	output        HDMI_FREEZE,
+	output        HDMI_BLACKOUT,
+	output        HDMI_BOB_DEINT,
+
+`ifdef MISTER_FB
+	// Use framebuffer in DDRAM
+	// FB_FORMAT:
+	//    [2:0] : 011=8bpp(palette) 100=16bpp 101=24bpp 110=32bpp
+	//    [3]   : 0=16bits 565 1=16bits 1555
+	//    [4]   : 0=RGB  1=BGR (for 16/24/32 modes)
+	//
+	// FB_STRIDE either 0 (rounded to 256 bytes) or multiple of pixel size (in bytes)
+	output        FB_EN,
+	output  [4:0] FB_FORMAT,
+	output [11:0] FB_WIDTH,
+	output [11:0] FB_HEIGHT,
+	output [31:0] FB_BASE,
+	output [13:0] FB_STRIDE,
+	input         FB_VBL,
+	input         FB_LL,
+	output        FB_FORCE_BLANK,
+
+`ifdef MISTER_FB_PALETTE
+	// Palette control for 8bit modes.
+	// Ignored for other video modes.
+	output        FB_PAL_CLK,
+	output  [7:0] FB_PAL_ADDR,
+	output [23:0] FB_PAL_DOUT,
+	input  [23:0] FB_PAL_DIN,
+	output        FB_PAL_WR,
+`endif
+`endif
+
+	output        LED_USER,  // 1 - ON, 0 - OFF.
+
+	// b[1]: 0 - LED status is system status OR'd with b[0]
+	//       1 - LED status is controled solely by b[0]
+	// hint: supply 2'b00 to let the system control the LED.
+	output  [1:0] LED_POWER,
+	output  [1:0] LED_DISK,
+
+	// I/O board button press simulation (active high)
+	// b[1]: user button
+	// b[0]: osd button
+	output  [1:0] BUTTONS,
+
+	input         CLK_AUDIO, // 24.576 MHz
+	output [15:0] AUDIO_L,
+	output [15:0] AUDIO_R,
+	output        AUDIO_S,   // 1 - signed audio samples, 0 - unsigned
+	output  [1:0] AUDIO_MIX, // 0 - no mix, 1 - 25%, 2 - 50%, 3 - 100% (mono)
+
+	//ADC
+	inout   [3:0] ADC_BUS,
+
+	//SD-SPI
+	output        SD_SCK,
+	output        SD_MOSI,
+	input         SD_MISO,
+	output        SD_CS,
+	input         SD_CD,
+
+	//High latency DDR3 RAM interface
+	//Use for non-critical time purposes
+	output        DDRAM_CLK,
+	input         DDRAM_BUSY,
+	output  [7:0] DDRAM_BURSTCNT,
+	output [28:0] DDRAM_ADDR,
+	input  [63:0] DDRAM_DOUT,
+	input         DDRAM_DOUT_READY,
+	output        DDRAM_RD,
+	output [63:0] DDRAM_DIN,
+	output  [7:0] DDRAM_BE,
+	output        DDRAM_WE,
+
+	//SDRAM interface with lower latency
+	output        SDRAM_CLK,
+	output        SDRAM_CKE,
+	output [12:0] SDRAM_A,
+	output  [1:0] SDRAM_BA,
+	inout  [15:0] SDRAM_DQ,
+	output        SDRAM_DQML,
+	output        SDRAM_DQMH,
+	output        SDRAM_nCS,
+	output        SDRAM_nCAS,
+	output        SDRAM_nRAS,
+	output        SDRAM_nWE,
+
+`ifdef MISTER_DUAL_SDRAM
+	//Secondary SDRAM
+	//Set all output SDRAM_* signals to Z ASAP if SDRAM2_EN is 0
+	input         SDRAM2_EN,
+	output        SDRAM2_CLK,
+	output [12:0] SDRAM2_A,
+	output  [1:0] SDRAM2_BA,
+	inout  [15:0] SDRAM2_DQ,
+	output        SDRAM2_nCS,
+	output        SDRAM2_nCAS,
+	output        SDRAM2_nRAS,
+	output        SDRAM2_nWE,
+`endif
+
+	input         UART_CTS,
+	output        UART_RTS,
+	input         UART_RXD,
+	output        UART_TXD,
+	output        UART_DTR,
+	input         UART_DSR,
+
+	// Open-drain User port.
+	// 0 - D+/RX
+	// 1 - D-/TX
+	// 2..6 - USR2..USR6
+	// Set USER_OUT to 1 to read from USER_IN.
+	input   [6:0] USER_IN,
+	output  [6:0] USER_OUT,
+
+	input         OSD_STATUS
+);
+
+assign ADC_BUS  = 'Z;
+assign USER_OUT = '1;
+assign {UART_RTS, UART_TXD, UART_DTR} = 0;
+assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
+assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
+assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = 0;
+
+assign LED_USER    = ioctl_download;
+assign LED_DISK    = {1'b0, fdd_led};
+assign LED_POWER   = 0;
+assign BUTTONS     = 0;
+assign VGA_SCALER  = 0;
+assign VGA_DISABLE = 0;
+assign HDMI_FREEZE = 0;
+assign HDMI_BLACKOUT = 0;
+assign HDMI_BOB_DEINT = 0;
+
+assign AUDIO_S   = 0;
+assign AUDIO_MIX = 0;
+
+//////////////////////////////////////////////////////////////////
+
+`include "build_id.v"
+localparam CONF_STR = {
+	"MSX-PHILIPS-NMS8245;;",
+	"F1,ROMBIN,Load System ROM;",
+	"-;",
+	"O1,Aspect ratio,Original,Full Screen;",
+	"O23,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%;",
+	"-;",
+	"OD,Joysticks Swap,No,Yes;",
+	"-;",
+	"R0,Reset;",
+	"J,Fire 1,Fire 2;",
+	"V,v",`BUILD_DATE
+};
+
+////////////////////   CLOCKS   ///////////////////
+
+wire locked;
+wire clk_sys;     // 21.477270 MHz master clock (6x 3.579545 MHz)
+wire clk_vid;     // 85.909080 MHz video clock (4x master)
+
+pll pll
+(
+	.refclk(CLK_50M),
+	.rst(0),
+	.outclk_0(clk_vid),
+	.outclk_1(clk_sys),
+	.locked(locked)
+);
+
+//////////////////   HPS I/O   ///////////////////
+
+wire [31:0] status;
+wire  [1:0] buttons;
+wire        forced_scandoubler;
+wire [21:0] gamma_bus;
+wire [10:0] ps2_key;
+wire [15:0] joy_A, joy_B;
+
+wire        ioctl_download;
+wire [15:0] ioctl_index;
+wire        ioctl_wr;
+wire [26:0] ioctl_addr;
+wire  [7:0] ioctl_dout;
+
+hps_io #(.CONF_STR(CONF_STR)) hps_io
+(
+	.clk_sys(clk_sys),
+	.HPS_BUS(HPS_BUS),
+
+	.buttons(buttons),
+	.status(status),
+	.forced_scandoubler(forced_scandoubler),
+	.gamma_bus(gamma_bus),
+
+	.ps2_key(ps2_key),
+	.joystick_0(joy_A),
+	.joystick_1(joy_B),
+
+	.ioctl_download(ioctl_download),
+	.ioctl_index(ioctl_index),
+	.ioctl_wr(ioctl_wr),
+	.ioctl_addr(ioctl_addr),
+	.ioctl_dout(ioctl_dout),
+	.ioctl_wait(0)
+);
+
+//////////////////   RESET / ROM LOAD   ///////////////////
+
+// Index 0 = boot.rom (auto-loaded from games/MSX-PHILIPS-NMS8245), index 1 = OSD load
+wire rom_download = ioctl_download && (ioctl_index[5:0] == 6'd0 || ioctl_index[5:0] == 6'd1);
+wire rom_wr       = rom_download && ioctl_wr && (ioctl_addr[26:16] == 0);
+
+reg rom_loaded = 0;
+always @(posedge clk_sys) if(rom_download) rom_loaded <= 1;
+
+wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded;
+
+//////////////////   MACHINE   ///////////////////
+
+wire        cpu_ce_p, cpu_ce_n;
+wire [15:0] cpu_a;
+wire  [7:0] cpu_dout, cpu_din;
+wire        cpu_mreq_n, cpu_iorq_n, cpu_rd_n, cpu_wr_n, cpu_m1_n, cpu_rfsh_n;
+wire        cpu_wait_n, cpu_int_n;
+
+T80pa #(.Mode(0), .R800_MULU(0)) cpu
+(
+	.RESET_n(~reset),
+	.R800_mode(1'b0),
+	.CLK(clk_sys),
+	.CEN_p(cpu_ce_p),
+	.CEN_n(cpu_ce_n),
+	.WAIT_n(cpu_wait_n),
+	.INT_n(cpu_int_n),
+	.NMI_n(1'b1),
+	.BUSRQ_n(1'b1),
+	.M1_n(cpu_m1_n),
+	.MREQ_n(cpu_mreq_n),
+	.IORQ_n(cpu_iorq_n),
+	.RD_n(cpu_rd_n),
+	.WR_n(cpu_wr_n),
+	.RFSH_n(cpu_rfsh_n),
+	.HALT_n(),
+	.BUSAK_n(),
+	.A(cpu_a),
+	.DI(cpu_din),
+	.DO(cpu_dout)
+);
+
+// MiSTer joystick bits: 0 right, 1 left, 2 down, 3 up, 4 fire1, 5 fire2
+wire [15:0] joy_0 = status[13] ? joy_B : joy_A;
+wire [15:0] joy_1 = status[13] ? joy_A : joy_B;
+wire  [5:0] joy1_n = ~{joy_0[5], joy_0[4], joy_0[0], joy_0[1], joy_0[2], joy_0[3]};
+wire  [5:0] joy2_n = ~{joy_1[5], joy_1[4], joy_1[0], joy_1[1], joy_1[2], joy_1[3]};
+
+wire        ce_pix_sys;
+wire  [7:0] r, g, b;
+wire        hs, vs, hblank, vblank;
+wire        caps_led, fdd_led;
+
+nms8245_core core
+(
+	.clk(clk_sys),
+	.reset(reset),
+
+	.cpu_ce_p(cpu_ce_p),
+	.cpu_ce_n(cpu_ce_n),
+	.cpu_a(cpu_a),
+	.cpu_dout(cpu_dout),
+	.cpu_din(cpu_din),
+	.cpu_mreq_n(cpu_mreq_n),
+	.cpu_iorq_n(cpu_iorq_n),
+	.cpu_rd_n(cpu_rd_n),
+	.cpu_wr_n(cpu_wr_n),
+	.cpu_m1_n(cpu_m1_n),
+	.cpu_rfsh_n(cpu_rfsh_n),
+	.cpu_wait_n(cpu_wait_n),
+	.cpu_int_n(cpu_int_n),
+
+	.rom_wr(rom_wr),
+	.rom_addr(ioctl_addr[15:0]),
+	.rom_data(ioctl_dout),
+
+	.ps2_key(ps2_key),
+	.joy1_n(joy1_n),
+	.joy2_n(joy2_n),
+	.cas_in(1'b0),
+
+	.ce_pix(ce_pix_sys),
+	.vga_r(r),
+	.vga_g(g),
+	.vga_b(b),
+	.vga_hs(hs),
+	.vga_vs(vs),
+	.vga_hblank(hblank),
+	.vga_vblank(vblank),
+
+	.audio(AUDIO_L),
+
+	.caps_led(caps_led),
+	.fdd_led(fdd_led)
+);
+
+assign AUDIO_R = AUDIO_L;
+
+//////////////////   VIDEO   ///////////////////
+
+// The VDP runs on clk_sys and emits a pixel every 2 clk_sys (10.74 MHz).
+// clk_vid is 4x clk_sys from the same PLL, so the pixel enable is re-created
+// there as one pulse per 8 clk_vid, which the scandoubler needs (CLK_VIDEO >= 4x ce_pix).
+reg  [2:0] vdiv;
+reg        ce_pix_vid;
+always @(posedge clk_vid) begin
+	vdiv       <= vdiv + 1'd1;
+	ce_pix_vid <= (vdiv == 3'd0);
+end
+
+wire scandoubler = forced_scandoubler || status[3:2];
+
+assign CLK_VIDEO = clk_vid;
+assign VGA_F1    = 0;
+assign VGA_SL    = (status[3:2] > 2'd1) ? status[3:2] - 2'd1 : 2'd0;
+
+wire vga_de;
+video_mixer #(.LINE_LENGTH(700), .GAMMA(1)) video_mixer
+(
+	.CLK_VIDEO(CLK_VIDEO),
+	.CE_PIXEL(CE_PIXEL),
+	.ce_pix(ce_pix_vid),
+
+	.scandoubler(scandoubler),
+	.hq2x(status[3:2] == 2'd1),
+	.gamma_bus(gamma_bus),
+
+	.R(r),
+	.G(g),
+	.B(b),
+	.HSync(hs),
+	.VSync(vs),
+	.HBlank(hblank),
+	.VBlank(vblank),
+
+	.HDMI_FREEZE(HDMI_FREEZE),
+	.freeze_sync(),
+
+	.VGA_R(VGA_R),
+	.VGA_G(VGA_G),
+	.VGA_B(VGA_B),
+	.VGA_VS(VGA_VS),
+	.VGA_HS(VGA_HS),
+	.VGA_DE(vga_de)
+);
+
+video_freak video_freak
+(
+	.*,
+	.VGA_DE_IN(vga_de),
+	.ARX(status[1] ? 12'd0 : 12'd4),
+	.ARY(status[1] ? 12'd0 : 12'd3),
+	.CROP_SIZE(12'd0),
+	.CROP_OFF(5'd0),
+	.SCALE(3'd0)
+);
+
+endmodule

@@ -1,0 +1,234 @@
+// Full-system simulation: boots the real NMS 8245 system ROM on A-Z80 and
+// writes the video output as PNG files.
+//
+//   ./obj_boot/Vsim_system --rom ../roms/NMS8245SystemROM1.08.bin \
+//       [--frames 300] [--every 25] [--out frames] [--trace bus.log] [--type "text"]
+//
+// --frames  number of video frames to run
+// --every   save every Nth frame (the last frame is always saved)
+// --out     output directory for frame_NNNN.png
+// --trace   log every opcode fetch (M1) and I/O cycle to a file
+// --type    type this text on the keyboard once BASIC is up (\n = RETURN)
+
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <sys/stat.h>
+#include <zlib.h>
+#include "Vsim_system.h"
+#include "verilated.h"
+
+static Vsim_system* top;
+static uint64_t cycles = 0;
+
+// ---------------------------------------------------------------------------
+// PNG writer (zlib only)
+// ---------------------------------------------------------------------------
+static void put32(std::vector<uint8_t>& v, uint32_t x) {
+    v.push_back(x >> 24); v.push_back(x >> 16); v.push_back(x >> 8); v.push_back(x);
+}
+
+static void chunk(FILE* f, const char* type, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> buf;
+    put32(buf, data.size());
+    buf.insert(buf.end(), type, type + 4);
+    buf.insert(buf.end(), data.begin(), data.end());
+    uint32_t crc = crc32(0, buf.data() + 4, buf.size() - 4);
+    put32(buf, crc);
+    fwrite(buf.data(), 1, buf.size(), f);
+}
+
+static bool write_png(const char* path, int w, int h, const std::vector<uint8_t>& rgb) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    fwrite(sig, 1, 8, f);
+    std::vector<uint8_t> ihdr;
+    put32(ihdr, w); put32(ihdr, h);
+    ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});
+    chunk(f, "IHDR", ihdr);
+    std::vector<uint8_t> raw;
+    for (int y = 0; y < h; y++) {
+        raw.push_back(0);
+        raw.insert(raw.end(), rgb.begin() + y * w * 3, rgb.begin() + (y + 1) * w * 3);
+    }
+    uLongf len = compressBound(raw.size());
+    std::vector<uint8_t> z(len);
+    compress2(z.data(), &len, raw.data(), raw.size(), 6);
+    z.resize(len);
+    chunk(f, "IDAT", z);
+    chunk(f, "IEND", {});
+    fclose(f);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Simulation
+// ---------------------------------------------------------------------------
+static void tick() {
+    top->clk = 0; top->eval();
+    top->clk = 1; top->eval();
+    cycles++;
+}
+
+// PS/2 set 2 codes for typing
+static bool ps2_for(char c, uint8_t& code, bool& shift) {
+    static const char* lower = "abcdefghijklmnopqrstuvwxyz0123456789 \n-=;',./";
+    static const uint8_t codes[] = {
+        0x1C,0x32,0x21,0x23,0x24,0x2B,0x34,0x33,0x43,0x3B,0x42,0x4B,0x3A,0x31,0x44,0x4D,
+        0x15,0x2D,0x1B,0x2C,0x3C,0x2A,0x1D,0x22,0x35,0x1A,
+        0x45,0x16,0x1E,0x26,0x25,0x2E,0x36,0x3D,0x3E,0x46,
+        0x29,0x5A,0x4E,0x55,0x4C,0x52,0x41,0x49,0x4A };
+    static const char* shifted = "!@#$%^&*()_+:\"<>?";
+    static const char* base    = "1234567890-=;',./";
+    shift = false;
+    char lc = c;
+    if (c >= 'A' && c <= 'Z') { lc = c - 'A' + 'a'; shift = true; }
+    const char* s = strchr(shifted, c);
+    if (s) { lc = base[s - shifted]; shift = true; }
+    const char* p = strchr(lower, lc);
+    if (!p || !lc) return false;
+    code = codes[p - lower];
+    return true;
+}
+
+struct KeyEvent { uint64_t at; uint8_t code; bool pressed; };
+
+int main(int argc, char** argv) {
+    Verilated::commandArgs(argc, argv);
+
+    std::string rom_path, out_dir = "frames", trace_path, type_text;
+    int frames = 300, every = 25;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
+        if (a == "--rom") rom_path = next();
+        else if (a == "--frames") frames = atoi(next().c_str());
+        else if (a == "--every") every = atoi(next().c_str());
+        else if (a == "--out") out_dir = next();
+        else if (a == "--trace") trace_path = next();
+        else if (a == "--type") type_text = next();
+    }
+    if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
+
+    std::vector<uint8_t> rom(65536, 0xFF);
+    FILE* rf = fopen(rom_path.c_str(), "rb");
+    if (!rf) { perror(rom_path.c_str()); return 2; }
+    size_t n = fread(rom.data(), 1, rom.size(), rf);
+    fclose(rf);
+    if (n != 65536) { fprintf(stderr, "%s: expected 65536 bytes, got %zu\n", rom_path.c_str(), n); return 2; }
+    mkdir(out_dir.c_str(), 0755);
+    FILE* trace = trace_path.empty() ? nullptr : fopen(trace_path.c_str(), "w");
+
+    top = new Vsim_system;
+    top->ps2_key = 0;
+    top->reset = 1;
+    for (uint32_t i = 0; i < 65536; i++) {
+        top->rom_wr = 1; top->rom_addr = i; top->rom_data = rom[i];
+        tick();
+    }
+    top->rom_wr = 0;
+    for (int i = 0; i < 200; i++) tick();
+    top->reset = 0;
+
+    const int W = 640, H = 320;
+    std::vector<uint8_t> fb(W * H * 3, 0);
+    int x = 0, y = 0, frame = 0;
+    bool old_hblank = true, old_vs = false;
+    bool old_m1 = true, old_iorq = true, old_clk = false, old_mreq = true;
+    int first_m1_clocks = -1, m1_clocks = 0;
+    bool measuring = false;
+    bool io_pending = false;
+    uint64_t io_at = 0;
+
+    std::vector<KeyEvent> keys;
+    size_t key_idx = 0;
+    bool typing_scheduled = false;
+    uint16_t last_pc = 0;
+
+    while (frame < frames) {
+        tick();
+
+        // CPU bus trace
+        bool m1 = top->dbg_m1_n, iorq = top->dbg_iorq_n, cclk = top->cpu_clk_o, mreq = top->dbg_mreq_n;
+        if (old_mreq && !mreq && !m1) {   // opcode fetch: MREQ falls while M1 is low
+            last_pc = top->dbg_a;
+            if (trace) fprintf(trace, "%llu M1 %04X\n", (unsigned long long)cycles, top->dbg_a);
+            if (first_m1_clocks < 0 && !measuring) { measuring = true; m1_clocks = 1; }
+        }
+        if (measuring && cclk && !old_clk) {
+            if (!m1) m1_clocks++;
+            else { first_m1_clocks = m1_clocks; measuring = false; }
+        }
+        if (trace && old_iorq && !iorq && m1) {
+            io_pending = true; io_at = cycles;
+        }
+        // log I/O with its data a few clocks into the cycle (data is valid by then)
+        if (trace && io_pending && cycles - io_at == 6) {
+            io_pending = false;
+            fprintf(trace, "%llu IO %s %02X %02X\n", (unsigned long long)io_at, !top->dbg_wr_n ? "W" : "R",
+                    top->dbg_a & 0xFF, top->dbg_d);
+        }
+        old_m1 = m1; old_iorq = iorq; old_clk = cclk; old_mreq = mreq;
+
+        // keyboard
+        if (key_idx < keys.size() && cycles >= keys[key_idx].at) {
+            static bool toggle = false;
+            toggle = !toggle;
+            top->ps2_key = (toggle << 10) | (keys[key_idx].pressed << 9) | keys[key_idx].code;
+            key_idx++;
+        }
+
+        // video capture
+        if (top->ce_pix) {
+            if (!top->hblank && !top->vblank && x < W && y < H) {
+                uint8_t* p = &fb[(y * W + x) * 3];
+                p[0] = top->r; p[1] = top->g; p[2] = top->b;
+            }
+            if (!top->hblank) x++;
+        }
+        if (top->hblank && !old_hblank) {
+            if (x > 0 && !top->vblank) y++;
+            x = 0;
+        }
+        old_hblank = top->hblank;
+
+        if (top->vs && !old_vs) {
+            frame++;
+            if (frame % every == 0 || frame == frames) {
+                char path[512];
+                snprintf(path, sizeof(path), "%s/frame_%04d.png", out_dir.c_str(), frame);
+                write_png(path, W, H, fb);
+                printf("frame %4d  t=%6.2fs  PC=%04X  -> %s\n", frame, cycles / 21477270.0, last_pc, path);
+                fflush(stdout);
+            }
+            y = 0;
+            std::fill(fb.begin(), fb.end(), 0);
+
+            // schedule typing ~2 s after start of BASIC (frame 250 at 50 Hz)
+            if (!type_text.empty() && !typing_scheduled && frame == 250) {
+                typing_scheduled = true;
+                uint64_t t = cycles;
+                const uint64_t gap = 21477270 / 15;     // ~66 ms per event
+                for (char c : type_text) {
+                    uint8_t code; bool shift;
+                    if (!ps2_for(c, code, shift)) continue;
+                    if (shift) keys.push_back({t += gap, 0x12, true});
+                    keys.push_back({t += gap, code, true});
+                    keys.push_back({t += gap, code, false});
+                    if (shift) keys.push_back({t += gap, 0x12, false});
+                }
+            }
+        }
+        old_vs = top->vs;
+    }
+
+    printf("first M1 cycle: M1 low for %d CPU clocks (T1..T2 = 2, with one wait state = 3)\n", first_m1_clocks);
+    printf("simulated %.2f s (%llu clocks)\n", cycles / 21477270.0, (unsigned long long)cycles);
+    if (trace) fclose(trace);
+    delete top;
+    return 0;
+}
