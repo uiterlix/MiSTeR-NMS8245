@@ -340,7 +340,8 @@ v9938 vdp
 	.hs(vga_hs),
 	.vs(vga_vs),
 	.hblank(vga_hblank),
-	.vblank(vga_vblank)
+	.vblank(vga_vblank),
+	.too_fast()
 );
 
 assign cpu_int_n = ~vdp_int;

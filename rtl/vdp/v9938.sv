@@ -1,35 +1,38 @@
 //============================================================================
-//  V9938 - BRING-UP VERSION
+//  Yamaha V9938 (MSX-VIDEO) - 128 KB VRAM
 //
-//  What this already does:
-//    - CPU interface: ports 98-9B (mirrored to 9C-9F), register writes,
-//      address setup, read-ahead buffer, status registers S#0-S#9,
-//      palette (port 9A), indirect register write (port 9B)
-//    - 128 KB VRAM in block RAM (logical/linear addressing)
-//    - Frame timing from R#9: PAL 313 lines / NTSC 262 lines,
-//      1368 master clocks per line, 192/212 active lines
-//    - Vertical blank (F, IE0) and line (FH, IE1, R#19) interrupts
-//    - TEXT1 (SCREEN 0, WIDTH 40) rendering so the BIOS prompt is visible;
-//      every other mode only shows the border colour
+//  Behaviour follows the openMSX VDP model (src/video/VDP*.cc), which is
+//  based on measurements on real V9938/V9958 chips:
 //
-//  What it does NOT do yet (this is where the accuracy work is):
-//    - Exact horizontal timing, R#18 adjust, R#23 vertical scroll
-//    - All other display modes, sprites, collision and 5th-sprite status
-//    - VRAM access slots: CPU access currently always succeeds immediately,
-//      the real chip delays it to the next free slot and too-fast writes
-//      are lost (see openMSX VDPAccessSlots.cc)
-//    - Command engine (S#2 CE always reads 0, TR always 1)
-//    - Physical VRAM interleave in G6/G7, R#14 carry rules per mode
-//    - Interlace / even-odd page, superimpose, light pen, mouse
+//    - 1368 VDP clocks per line, 313 (PAL) / 262 (NTSC) lines per frame
+//    - display line counter reset at line 8 + vertical adjust, to a value
+//      that depends on R#9 at that moment; display starts when it reaches 0
+//      and ends when it reaches 192/212; line interrupt at R#19 - R#23
+//    - horizontal position from R#18 (left border of 256-pixel modes at
+//      258 + (adjust-7)*4 clocks, text modes 36 clocks further right)
+//    - VRAM tables addressed as (register mask AND index), so unused
+//      register bits mirror tables exactly like the real chip
+//    - G6/G7 use the interleaved (planar) VRAM layout
+//    - CPU VRAM accesses wait for the measured access slots
+//      (vdp_slots.svh); a request that arrives while the previous one is
+//      still waiting is lost, like on the real chip
+//
+//  Not yet implemented: sprites, command engine, fast blink (R#1 bit 2),
+//  superimpose / digitize, light pen, mouse.
+//
+//  This program is free software; you can redistribute it and/or modify it
+//  under the terms of the GNU General Public License as published by the Free
+//  Software Foundation; either version 2 of the License, or (at your option)
+//  any later version.
 //============================================================================
 
 module v9938
 (
-	input            clk,          // 21.477270 MHz
+	input            clk,          // 21.477270 MHz VDP clock
 	input            reset,
 
 	// CPU interface
-	input      [1:0] port,         // port number of the current access (A1:A0)
+	input      [1:0] port,         // port of the current access (A1:A0)
 	input            wr,           // one-clock write strobe
 	input            rd_end,       // one-clock strobe after a read completed
 	input      [1:0] rd_port,      // port of the read that just completed
@@ -38,132 +41,395 @@ module v9938
 	output           int_n,
 	output           irq,
 
-	// Video
-	output           ce_pix,       // 10.74 MHz (512 pixel resolution)
+	// Video (pixel every 2 clocks = 512 pixels per line resolution)
+	output           ce_pix,
 	output reg [7:0] r,
 	output reg [7:0] g,
 	output reg [7:0] b,
 	output reg       hs,
 	output reg       vs,
 	output reg       hblank,
-	output reg       vblank
+	output reg       vblank,
+
+	// Debug
+	output reg       too_fast      // a CPU VRAM request was lost
 );
 
-//----------------------------------------------------------------------------
+`include "vdp_slots.svh"
+
+localparam TICKS = 1368;
+
+//============================================================================
 // Registers
-//----------------------------------------------------------------------------
-reg  [7:0] R[48];
-reg [16:0] vaddr;           // R#14 is held in vaddr[16:14]
-reg  [7:0] rd_ahead;
+//============================================================================
+reg  [7:0] R[47];
+reg [13:0] vptr;                // VRAM pointer (A13-A0), A16-A14 in R#14
 reg  [7:0] latch;
-reg        first;           // first byte of a port 99 pair received
+reg        first;               // first byte of a port 99 pair received
 reg  [7:0] pal_latch;
 reg        pal_first;
-reg  [8:0] palette[16];     // {R[2:0], G[2:0], B[2:0]}
+reg  [8:0] palette[16];         // {R[2:0], B[2:0], G[2:0]} (port 9A order)
+reg  [7:0] cpu_data;            // shared CPU read/write data latch
 
 reg        F, FH;
+reg        eo_field;            // S#2 EO
+reg        blink_state;
+reg  [7:0] blink_cnt;
 
-// Standard MSX2 palette (V9938 power-on values are set by the BIOS anyway)
+// Display mode M5..M1
+wire [4:0] mode = {R[0][3], R[0][2], R[0][1], R[1][3], R[1][4]};
+wire md_g1    = mode == 5'b00000;
+wire md_text1 = mode == 5'b00001 || mode == 5'b00101;     // incl. TEXT1 Q
+wire md_t1q   = mode == 5'b00101;
+wire md_mc    = mode == 5'b00010 || mode == 5'b00110;     // incl. MULTI Q
+wire md_mcq   = mode == 5'b00110;
+wire md_g2    = mode == 5'b00100;
+wire md_g3    = mode == 5'b01000;
+wire md_text2 = mode == 5'b01001;
+wire md_g4    = mode == 5'b01100;
+wire md_g5    = mode == 5'b10000;
+wire md_g6    = mode == 5'b10100;
+wire md_g7    = mode == 5'b11100;
+wire md_text  = md_text1 | md_text2;
+wire md_bitmap= md_g4 | md_g5 | md_g6 | md_g7;
+wire md_planar= (mode & 5'b10100) == 5'b10100;
+wire md_v9938 = (mode & 5'b11000) != 0;                   // 128 KB pointer
+
+wire screen_on   = R[1][6];
+wire sprites_on  = ~R[8][1];
+wire tp          = R[8][5];       // colour 0 is a real colour
+wire mxc         = R[45][6];      // CPU access to expansion VRAM (none here)
+
+// Standard MSX2 palette {R,B,G} (the BIOS sets it anyway)
 function [8:0] pal_init(input [3:0] i);
 	case(i)
-		 0: pal_init = 9'o000;  1: pal_init = 9'o000;  2: pal_init = 9'o161;  3: pal_init = 9'o373;
-		 4: pal_init = 9'o117;  5: pal_init = 9'o237;  6: pal_init = 9'o511;  7: pal_init = 9'o267;
-		 8: pal_init = 9'o711;  9: pal_init = 9'o733; 10: pal_init = 9'o661; 11: pal_init = 9'o664;
-		12: pal_init = 9'o141; 13: pal_init = 9'o625; 14: pal_init = 9'o555; 15: pal_init = 9'o777;
+		 0: pal_init = 9'o000;  1: pal_init = 9'o000;  2: pal_init = 9'o116;  3: pal_init = 9'o337;
+		 4: pal_init = 9'o171;  5: pal_init = 9'o273;  6: pal_init = 9'o511;  7: pal_init = 9'o276;
+		 8: pal_init = 9'o711;  9: pal_init = 9'o733; 10: pal_init = 9'o616; 11: pal_init = 9'o646;
+		12: pal_init = 9'o114; 13: pal_init = 9'o652; 14: pal_init = 9'o555; 15: pal_init = 9'o777;
 	endcase
 endfunction
 
-//----------------------------------------------------------------------------
-// VRAM: port A = CPU, port B = display
-//----------------------------------------------------------------------------
-reg  [7:0] vram[131072];
-reg [16:0] cpu_va;
-reg  [7:0] cpu_vd;
-reg        cpu_vwe;
-reg  [7:0] cpu_vq;
+// Interleaved VRAM layout of G6/G7: logical A0 selects the bank
+function [16:0] planar(input [16:0] a);
+	planar = {a[0], a[16:1]};
+endfunction
 
-always @(posedge clk) begin
-	if(cpu_vwe) vram[cpu_va] <= cpu_vd;
-	cpu_vq <= vram[cpu_va];
-end
-
-reg [16:0] vid_a;
-reg  [7:0] vid_q;
-always @(posedge clk) vid_q <= vram[vid_a];
-
-//----------------------------------------------------------------------------
+//============================================================================
 // Timing
-//----------------------------------------------------------------------------
-localparam H_TOTAL      = 1368;
-localparam H_SYNC_END   = 100;
-localparam H_DISP_START = 200;        // left border starts
-localparam H_DOT_START  = 252;        // first of 256 dots (13 border dots)
-localparam H_DISP_END   = 1336;       // right border ends
-
-wire        pal    = R[9][1];
-wire        ln212  = R[9][7];
-wire  [8:0] v_total  = pal ? 9'd313 : 9'd262;
-wire  [8:0] v_active = ln212 ? 9'd212 : 9'd192;
-wire  [8:0] v_top    = pal ? (ln212 ? 9'd49 : 9'd59) : (ln212 ? 9'd17 : 9'd27);
-wire  [8:0] v_start  = 9'd16 + v_top;
-
+//============================================================================
 reg [10:0] hcnt;
 reg  [8:0] vcnt;
+reg        pal_timing;            // latched at frame start
+wire [8:0] lines_per_frame = pal_timing ? 9'd313 : 9'd262;
+
+// Horizontal / vertical adjust (R#18), latched per line / frame
+reg  [3:0] hadj;
+reg  [3:0] vadj;
+wire signed [11:0] hoff = $signed({8'd0, hadj}) * 12'sd4 - 12'sd28;
+wire [10:0] left_sprites = 11'd258 + hoff[10:0] + (md_text ? 11'd36 : 11'd0);
+wire [10:0] right_border = left_sprites + (md_text ? 11'd960 : 11'd1024);
+
+// Display line counter
+reg signed [9:0] dl;
+reg        disp_v;               // vertical display area
+reg        vr;                   // S#2 VR: low from one line before the display area
+reg  [8:0] fh_pulse;             // S#1 FH while the line interrupt is disabled
+reg  [4:0] s0_age, s1_age;       // clocks since S#0 / S#1 was read (saturating)
+reg  [4:0] f_age, fh_age;        // clocks since F / FH was set (saturating)
+reg        slot_area;            // slot table "display enabled" (162 clocks early)
+wire [8:0] disp_lines = R[9][7] ? 9'd212 : 9'd192;
+wire [10:0] reset_tick = 11'd144 + hoff[10:0];
+wire [8:0]  reset_line = 9'd8 + {5'd0, vadj};
 
 always @(posedge clk) begin
 	if(reset) begin
-		hcnt <= 0;
-		vcnt <= 0;
+		hcnt       <= 0;
+		vcnt       <= 0;
+		pal_timing <= 0;
+		hadj       <= 4'd7;
+		vadj       <= 4'd7;
 	end
-	else if(hcnt == H_TOTAL - 1) begin
-		hcnt <= 0;
-		vcnt <= (vcnt >= v_total - 1'd1) ? 9'd0 : vcnt + 1'd1;
+	else begin
+		if(hcnt == TICKS - 1) begin
+			hcnt <= 0;
+			hadj <= R[18][3:0] ^ 4'd7;
+			if(vcnt == lines_per_frame - 1'd1) begin
+				vcnt       <= 0;
+				pal_timing <= R[9][1];
+				vadj       <= R[18][7:4] ^ 4'd7;
+			end
+			else vcnt <= vcnt + 1'd1;
+		end
+		else hcnt <= hcnt + 1'd1;
 	end
-	else hcnt <= hcnt + 1'd1;
 end
 
 assign ce_pix = ~hcnt[0];
 
-wire        in_lines = (vcnt >= v_start) && (vcnt < v_start + v_active);
-wire  [8:0] line9    = vcnt - v_start;
-wire  [7:0] line     = line9[7:0];
-wire        h_disp   = (hcnt >= H_DISP_START) && (hcnt < H_DISP_END);
-wire        h_dots   = (hcnt >= H_DOT_START) && (hcnt < H_DOT_START + 1024);
+//============================================================================
+// VRAM: port A = CPU (and later the command engine), port B = display
+//============================================================================
+reg  [7:0] vram[131072];
 
-//----------------------------------------------------------------------------
-// CPU interface
-//----------------------------------------------------------------------------
-reg [1:0] fetch_sr;
-
+reg [16:0] va_addr;
+reg  [7:0] va_wdata;
+reg        va_we;
+reg  [7:0] va_q;
 always @(posedge clk) begin
-	cpu_vwe  <= 0;
-	fetch_sr <= {fetch_sr[0], 1'b0};
-	if(fetch_sr[1]) rd_ahead <= cpu_vq;
+	if(va_we) vram[va_addr] <= va_wdata;
+	va_q <= vram[va_addr];
+end
+
+reg [16:0] vb_addr;
+reg  [7:0] vb_q;
+always @(posedge clk) vb_q <= vram[vb_addr];
+
+//============================================================================
+// CPU VRAM access through the access slots
+//============================================================================
+wire use_off   = md_bitmap & ~slot_area;
+wire use_spron = md_bitmap &  slot_area &  sprites_on;
+wire use_sproff= md_bitmap &  slot_area & ~sprites_on;
+wire use_text  = ~md_bitmap & md_text;
+wire use_char  = ~md_bitmap & ~md_text;
+
+wire is_slot  = use_off    ? SLOT_OFF[hcnt]    : use_spron ? SLOT_SPRON[hcnt] :
+                use_sproff ? SLOT_SPROFF[hcnt] : use_text  ? SLOT_TEXT[hcnt]  : SLOT_CHAR[hcnt];
+wire is_tight = use_sproff & TIGHT_SPROFF[hcnt];
+wire is_late  = use_spron ? LATE_SPRON[hcnt] : use_char ? LATE_CHAR[hcnt] : 1'b0;
+
+// The VDP registers a port access 29 clocks after the Z80's T2 (openMSX
+// CPU_REQUEST_DELAY, measured); from then on it needs 16 clocks of lookahead
+// (18 for a 'late' slot) and never serves the CPU in a 'tight' slot.
+localparam REQ_DELAY = 29;
+
+// Two delay channels: a second port access can come before the first one
+// has been registered (only by a faster bus than a Z80, but keep it exact).
+reg        req_dly_run[2];
+reg  [4:0] req_dly[2];
+reg        req_dly_read[2];
+reg  [7:0] req_dly_data[2];
+wire       req_ch = req_dly_run[0];      // channel for a new request
+
+reg        req_busy;
+reg        req_read;
+reg  [7:0] req_data;
+reg signed [8:0] req_wait;       // distance in memory cycles, see mem_inc
+reg  [1:0] rd_pipe;
+
+wire [16:0] cpu_logical = {R[14][2:0], vptr};
+wire [16:0] cpu_phys    = md_planar ? planar(cpu_logical) : cpu_logical;
+
+// The VDP pads its line to 1368 clocks by stretching a few memory cycles in
+// the horizontal blanking of the bitmap modes; the lookahead counts memory
+// cycles, so a wait across them takes longer (openMSX VDPAccessSlots 'pad').
+wire [10:0] hnext = (hcnt == TICKS - 1) ? 11'd0 : hcnt + 1'd1;
+reg  [1:0] pad_next;
+always @* begin
+	pad_next = 0;
+	if(use_spron)       case(hnext) 1330: pad_next = 2; 1337: pad_next = 1; 1348: pad_next = 1; default: ; endcase
+	else if(use_sproff) case(hnext) 1332: pad_next = 2; 1342: pad_next = 2; default: ; endcase
+	else if(use_off)    case(hnext) 1334: pad_next = 2; 1344: pad_next = 2; default: ; endcase
+end
+wire signed [2:0] mem_inc = 3'sd1 - $signed({1'b0, pad_next});
+
+wire req_go = req_busy && is_slot && !is_tight && (req_wait >= (is_late ? 9'sd18 : 9'sd16));
+
+task start_request(input is_read);
+	req_dly_run[req_ch]  <= 1;
+	req_dly[req_ch]      <= 0;
+	req_dly_read[req_ch] <= is_read;
+	req_dly_data[req_ch] <= din;
+endtask
+
+//============================================================================
+// Register writes, status
+//============================================================================
+task reg_write(input [5:0] n, input [7:0] v);
+	if(n < 6'd47) begin
+		R[n] <= v;
+		if(n == 6'd0 && !v[4]) FH <= 0;            // clearing IE1 drops FH
+		if(n == 6'd16) pal_first <= 0;
+		if(n == 6'd13) begin
+			// Writing R#13 restarts blinking (openMSX VDP::changeRegister)
+			if(blink_state == (v[7:4] == 0)) blink_state <= ~blink_state;
+			blink_cnt <= (v[7:4] != 0 && v[3:0] != 0) ? v[7:4] * 8'd10 : 8'd0;
+		end
+	end
+endtask
+
+// A read just after the VDP set F/FH returns 0 for it but clears it anyway
+// (openMSX VDP.cc FlagLostWindow, measured on a Sony HB-F700D V9938)
+localparam F_LOST_BEFORE  = 13, F_LOST_AFTER  = 15;
+localparam FH_LOST_BEFORE = 21, FH_LOST_AFTER = 6;
+wire       f_rd  = F  & (f_age  >= F_LOST_AFTER);
+wire       fh_rd = R[0][4] ? (FH & (fh_age >= FH_LOST_AFTER)) : (fh_pulse != 0);
+wire       VR = vr;
+wire       HR = (hcnt >= right_border) || (hcnt < left_sprites);
+reg  [7:0] status;
+always @* begin
+	case(R[15][3:0])
+		4'd0: status = {f_rd, 1'b0, 1'b0, 5'h1F};
+		4'd1: status = {1'b0, 1'b0, 5'b00000, fh_rd};       // ID 0 = V9938
+		4'd2: status = {1'b1, VR, HR, 1'b0, 2'b11, eo_field, 1'b0};
+		4'd4: status = 8'hFE;
+		4'd6: status = 8'hFC;
+		4'd9: status = 8'hFE;
+		default: status = 8'h00;
+	endcase
+end
+
+always @* begin
+	case(port)
+		2'd0: dout = cpu_data;
+		2'd1: dout = status;
+		default: dout = 8'hFF;
+	endcase
+end
+
+assign irq   = (F & R[1][5]) | (FH & R[0][4]);
+assign int_n = ~irq;
+
+//============================================================================
+// CPU interface, access arbitration, timing flags
+//============================================================================
+always @(posedge clk) begin
+	va_we   <= 0;
+	rd_pipe <= {rd_pipe[0], 1'b0};
+	if(rd_pipe[1]) cpu_data <= va_q;
 
 	if(reset) begin
-		for(int i = 0; i < 48; i++) R[i] <= 8'h00;
+		for(int i = 0; i < 47; i++) R[i] <= 8'h00;
 		for(int i = 0; i < 16; i++) palette[i] <= pal_init(i);
-		vaddr     <= 0;
-		first     <= 0;
-		pal_first <= 0;
-		F         <= 0;
-		FH        <= 0;
-		fetch_sr  <= 0;
+		vptr        <= 0;
+		first       <= 0;
+		pal_first   <= 0;
+		F           <= 0;
+		FH          <= 0;
+		eo_field    <= 0;
+		blink_state <= 0;
+		blink_cnt   <= 0;
+		dl          <= 10'sd0;
+		disp_v      <= 0;
+		vr          <= 1;
+		fh_pulse    <= 0;
+		s0_age      <= 5'h1F;
+		s1_age      <= 5'h1F;
+		f_age       <= 5'h1F;
+		fh_age      <= 5'h1F;
+		slot_area   <= 0;
+		req_dly_run[0] <= 0;
+		req_dly_run[1] <= 0;
+		req_busy    <= 0;
+		rd_pipe     <= 0;
+		too_fast    <= 0;
 	end
 	else begin
-		// status flags from the display timing
-		if(hcnt == 0 && vcnt == v_start + v_active) F <= 1;
-		if(hcnt == 0 && in_lines && line == R[19])  FH <= 1;
+		//------------------------------------------------------------------
+		// Vertical timing (openMSX VDP::execLineCountReset and friends)
+		//------------------------------------------------------------------
+		if(hcnt == 0) dl <= dl + 1'd1;
 
+		if(vcnt == reset_line && hcnt == reset_tick)
+			dl <= -$signed({1'b0, (R[9][1] ? 9'd44 : 9'd17) + (R[9][7] ? 9'd0 : 9'd10)});
+
+		if(s0_age != 5'h1F) s0_age <= s0_age + 1'd1;
+		if(s1_age != 5'h1F) s1_age <= s1_age + 1'd1;
+		if(f_age  != 5'h1F) f_age  <= f_age  + 1'd1;
+		if(fh_age != 5'h1F) fh_age <= fh_age + 1'd1;
+		if(fh_pulse != 0)   fh_pulse <= fh_pulse - 1'd1;
+
+		// The display area starts at the left border; VR already drops
+		// one line earlier (openMSX VDP::peekStatusReg)
+		if(hcnt == 11'd202) begin
+			if(dl == -10'sd1) vr <= 0;
+			if(dl == 0) disp_v <= 1;
+			if(dl == $signed({1'b0, disp_lines})) begin
+				disp_v <= 0;
+				vr     <= 1;
+				if(s0_age >= F_LOST_BEFORE) begin
+					F     <= 1;
+					f_age <= 0;
+				end
+			end
+		end
+
+		// The slot table switches 162 clocks before the display area
+		if(hcnt == 11'd40) begin
+			if(dl == 0) slot_area <= screen_on;
+			else if(dl == $signed({1'b0, disp_lines})) slot_area <= 0;
+			else slot_area <= disp_v & screen_on;
+		end
+
+		// Line interrupt at the right border of line R#19 - R#23
+		// (with IE1 off FH is only visible as a pulse until the next left border)
+		if(hcnt == right_border && dl >= 0 && dl < 10'sd256 && dl[7:0] == R[19] - R[23]) begin
+			fh_pulse <= (md_text ? 9'd87 : 9'd59) + 9'd27 + 9'd100 + 9'd102;
+			if(R[0][4] && s1_age >= FH_LOST_BEFORE) begin
+				FH     <= 1;
+				fh_age <= 0;
+			end
+		end
+
+		// Frame start: blink counter, even/odd field
+		if(hcnt == 0 && vcnt == 0) begin
+			eo_field <= R[9][3] ? ~eo_field : 1'b0;
+			if(blink_cnt != 0 && !R[1][2]) begin
+				if(blink_cnt == 8'd1) begin
+					blink_state <= ~blink_state;
+					blink_cnt   <= (~blink_state ? R[13][7:4] : R[13][3:0]) * 8'd10;
+				end
+				else blink_cnt <= blink_cnt - 1'd1;
+			end
+		end
+
+		//------------------------------------------------------------------
+		// CPU VRAM requests
+		//------------------------------------------------------------------
+		for(int c = 0; c < 2; c++) begin
+			if(req_dly_run[c]) begin
+				if(req_dly[c] == REQ_DELAY - 1) begin
+					req_dly_run[c] <= 0;
+					if(req_busy) too_fast <= 1;           // request lost
+					else begin
+						req_busy <= 1;
+						req_read <= req_dly_read[c];
+						req_data <= req_dly_data[c];
+						req_wait <= 0;
+					end
+				end
+				else req_dly[c] <= req_dly[c] + 1'd1;
+			end
+		end
+
+		if(req_busy) begin
+			if(req_wait < 9'sd200) req_wait <= req_wait + mem_inc;
+			if(req_go) begin
+				req_busy <= 0;
+				if(!mxc) begin
+					va_addr <= cpu_phys;
+					if(req_read) rd_pipe[0] <= 1;
+					else begin
+						va_wdata <= req_data;
+						va_we    <= 1;
+					end
+				end
+				else if(req_read) cpu_data <= 8'hFF;      // no expansion VRAM
+				vptr <= vptr + 1'd1;
+				if(vptr == 14'h3FFF && md_v9938) R[14][2:0] <= R[14][2:0] + 1'd1;
+			end
+		end
+
+		//------------------------------------------------------------------
+		// Port writes
+		//------------------------------------------------------------------
 		if(wr) begin
 			case(port)
-				2'd0: begin // VRAM data write
-					cpu_va   <= vaddr;
-					cpu_vd   <= din;
-					cpu_vwe  <= 1;
-					rd_ahead <= din;              // TODO: verify on V9938
-					vaddr    <= vaddr + 1'd1;     // TODO: R#14 carry rules per mode
+				2'd0: begin // VRAM data
+					cpu_data <= din;            // shared latch, also for lost writes
 					first    <= 0;
+					start_request(0);
 				end
 				2'd1: begin // control
 					if(~first) begin
@@ -174,12 +440,8 @@ always @(posedge clk) begin
 						first <= 0;
 						if(din[7]) reg_write(din[5:0], latch);
 						else begin
-							vaddr[13:0] <= {din[5:0], latch};
-							if(~din[6]) begin     // read setup: pre-fetch
-								cpu_va   <= {vaddr[16:14], din[5:0], latch};
-								fetch_sr <= 2'b01;
-								vaddr    <= {vaddr[16:14], din[5:0], latch} + 1'd1;
-							end
+							vptr <= {din[5:0], latch};
+							if(~din[6]) start_request(1);   // read ahead
 						end
 					end
 				end
@@ -190,7 +452,7 @@ always @(posedge clk) begin
 					end
 					else begin
 						pal_first <= 0;
-						palette[R[16][3:0]] <= {pal_latch[6:4], din[2:0], pal_latch[2:0]};
+						palette[R[16][3:0]] <= {pal_latch[6:4], pal_latch[2:0], din[2:0]};
 						R[16][3:0] <= R[16][3:0] + 1'd1;
 					end
 				end
@@ -201,18 +463,25 @@ always @(posedge clk) begin
 			endcase
 		end
 
+		//------------------------------------------------------------------
+		// Read side effects (after the read completed)
+		//------------------------------------------------------------------
 		if(rd_end) begin
 			case(rd_port)
-				2'd0: begin // VRAM read: next byte into the read-ahead buffer
-					cpu_va   <= vaddr;
-					fetch_sr <= 2'b01;
-					vaddr    <= vaddr + 1'd1;
-					first    <= 0;
-				end
-				2'd1: begin // status read
+				2'd0: begin
 					first <= 0;
-					if(R[15][3:0] == 4'd0) F  <= 0;
-					if(R[15][3:0] == 4'd1) FH <= 0;
+					start_request(1);           // read ahead the next byte
+				end
+				2'd1: begin
+					first <= 0;
+					if(R[15][3:0] == 4'd0) begin
+						F      <= 0;
+						s0_age <= 0;
+					end
+					if(R[15][3:0] == 4'd1 && R[0][4]) begin
+						FH     <= 0;
+						s1_age <= 0;
+					end
 				end
 				default: ;
 			endcase
@@ -220,100 +489,185 @@ always @(posedge clk) begin
 	end
 end
 
-task reg_write(input [5:0] n, input [7:0] v);
-	if(n < 6'd47) begin
-		R[n] <= v;
-		if(n == 6'd14) vaddr[16:14] <= v[2:0];
-		if(n == 6'd16) pal_first <= 0;
-	end
-endtask
+//============================================================================
+// Display: fetch sequencer
+//
+// The screen is fetched one fcell ahead of the beam: during fcell n the
+// pixels of fcell n-1 are shown and the VRAM data of fcell n is read through
+// port B (a read issued at sub-clock k is available at k+2).
+//   text1: 40 ncells of 6 pixels, 24 clocks     text2: 80 ncells, 12 clocks
+//   others: 32 groups of 8 pixels (or 16 pixels of 512), 32 clocks
+//============================================================================
+wire [5:0] cell_w = md_text1 ? 6'd24 : md_text2 ? 6'd12 : 6'd32;
+wire [6:0] ncells  = md_text1 ? 7'd40 : md_text2 ? 7'd80 : 7'd32;
+wire [10:0] fetch_start = left_sprites - {5'd0, cell_w};
 
-// Status registers
-wire       VR = ~in_lines;
-wire       HR = ~h_dots;
-reg  [7:0] status;
-always @* begin
-	case(R[15][3:0])
-		4'd0: status = {F, 1'b0, 1'b0, 5'h1F};
-		4'd1: status = {1'b0, 1'b0, 5'b00000, FH};     // ID 0 = V9938
-		4'd2: status = {1'b1, VR, HR, 1'b0, 2'b11, 1'b0, 1'b0};
-		4'd4: status = 8'hFE;
-		4'd6: status = 8'hFC;
-		default: status = 8'h00;
-	endcase
-end
+// Vertical position of this line
+wire [7:0] y_scr  = dl[7:0] + R[23];          // scrolled line (non-text modes)
+wire [4:0] t_row  = dl[7:3];                  // text modes: the row is not scrolled
+wire [2:0] t_lic  = dl[2:0] + R[23][2:0];     // ... the line in the character is
+wire [7:0] t_line = dl[7:0];
 
-always @* begin
-	case(port)
-		2'd0: dout = rd_ahead;
-		2'd1: dout = status;
-		default: dout = 8'hFF;
-	endcase
-end
+// Table masks (register bits, unused low bits set)
+wire [16:0] name_mask = {R[2][6:0], 10'h3FF};
+wire [16:0] col_mask  = {R[10][2:0], R[3], 6'h3F};
+wire [16:0] pat_mask  = {R[4][5:0], 11'h7FF};
 
-assign irq   = (F & R[1][5]) | (FH & R[0][4]);
-assign int_n = ~irq;
+// Bitmap line: (name mask >> 7) & (page mask | y), see openMSX SDLRasterizer
+wire        eo_mask   = (~R[9][2] | eo_field) & ~blink_state;
+wire  [9:0] page_mask = {~md_planar, eo_mask, 8'h00};
+wire  [9:0] vram_line = name_mask[16:7] & (page_mask | {2'b00, y_scr});
 
-//----------------------------------------------------------------------------
-// Bring-up renderer: TEXT1 only
-//----------------------------------------------------------------------------
-wire mode_text1 = R[1][4] & ~R[1][3] & (R[0][3:1] == 3'b000);
-wire screen_on  = R[1][6];
+reg  [4:0] sub;
+reg  [6:0] fcell;
+reg        run;
 
-localparam H_TXT_FETCH = H_DOT_START + 8*4 - 24;   // one chr_cnt ahead of dot 8
+reg  [7:0] nb[8];             // next fcell data
+reg  [7:0] cb[8];             // current fcell data
+reg  [7:0] n_tcol, c_tcol;    // text2 blink colour byte
 
-reg  [4:0] sub;          // 0..23 clocks within a 6-dot character chr_cnt
-reg  [5:0] chr_cnt;         // 0 = prefetch, 1..40 = displayed characters
-reg        txt_run;
-reg  [7:0] next_pat, cur_pat;
-wire [4:0] row      = line[7:3];
-wire [10:0] row40   = {row, 5'd0} + {row, 3'd0};
+// Character modes: name table index
+wire [10:0] g_name_idx  = {1'b0, y_scr[7:3], fcell[4:0]};                       // 32 x 24
+wire [11:0] t1_name_idx = {7'd0, t_row} * 12'd40 + {5'd0, fcell} + 12'hC00;   // see openMSX renderText1
+wire [11:0] t2_name_idx = {7'd0, t_row} * 12'd80 + {5'd0, fcell};
+wire  [8:0] t2_col_idx  = {4'd0, t_row} * 9'd10 + {5'd0, fcell[6:3]};
+
+wire  [2:0] fk = sub[3:1];    // bitmap: byte k of the group, read at sub 2k
 
 always @(posedge clk) begin
-	if(hcnt == H_TXT_FETCH) begin
-		txt_run <= 1;
-		sub     <= 0;
-		chr_cnt    <= 0;
+	if(hcnt == fetch_start) begin
+		run  <= 1;
+		sub  <= 0;
+		fcell <= 0;
 	end
-	else if(txt_run) begin
-		if(sub == 5'd23) begin
-			sub     <= 0;
-			cur_pat <= next_pat;
-			if(chr_cnt == 6'd40) txt_run <= 0;
-			else chr_cnt <= chr_cnt + 1'd1;
+	else if(run) begin
+		if(sub == cell_w - 1'd1) begin
+			sub <= 0;
+			for(int i = 0; i < 8; i++) cb[i] <= nb[i];
+			c_tcol <= n_tcol;
+			if(fcell == ncells) run <= 0;
+			else fcell <= fcell + 1'd1;
 		end
 		else sub <= sub + 1'd1;
 	end
 
-	if(txt_run && chr_cnt < 6'd40) begin
-		case(sub)
-			5'd0: vid_a    <= {R[2][6:0], 10'd0} + row40 + chr_cnt;
-			5'd2: vid_a    <= {R[4][5:0], vid_q, line[2:0]};
-			5'd4: next_pat <= vid_q;
-			default: ;
-		endcase
+	if(run && fcell < ncells) begin
+		if(md_bitmap) begin
+			if(!sub[0] && sub < 5'd16) begin
+				if(md_planar) vb_addr <= planar({vram_line[8:0], fcell[4:0], fk});        // 8 bytes, 256/line
+				else          vb_addr <= {vram_line[9:0], fcell[4:0], fk[1:0]};           // 4 bytes, 128/line
+			end
+			if(!sub[0] && sub >= 5'd2 && sub < 5'd18) nb[(sub - 5'd2) >> 1] <= vb_q;
+		end
+		else begin
+			case(sub)
+				5'd0: begin // name
+					if(md_text1)      vb_addr <= name_mask & ({5'd0, t1_name_idx} | 17'h1F000);
+					else if(md_text2) vb_addr <= name_mask & ({5'd0, t2_name_idx} | 17'h1F000);
+					else              vb_addr <= name_mask & ({6'd0, g_name_idx}  | 17'h1FC00);
+				end
+				5'd2: begin // pattern (name byte in vb_q)
+					if(md_text) begin
+						if(md_t1q) vb_addr <= pat_mask & ({4'd0, t_line[7:6], vb_q, t_lic} | 17'h1E000);
+						else       vb_addr <= pat_mask & ({6'd0, vb_q, t_lic} | 17'h1F800);
+					end
+					else if(md_mc) begin
+						if(md_mcq) vb_addr <= pat_mask & ({4'd0, y_scr[7:6], vb_q, y_scr[4:2]} | 17'h1E000);
+						else       vb_addr <= pat_mask & ({6'd0, vb_q, y_scr[4:2]} | 17'h1F800);
+					end
+					else if(md_g1) vb_addr <= pat_mask & ({6'd0, vb_q, y_scr[2:0]} | 17'h1F800);
+					else           vb_addr <= pat_mask & ({4'd0, y_scr[7:6], vb_q, y_scr[2:0]} | 17'h1E000);
+					nb[2] <= vb_q;   // the name, for the colour address
+				end
+				5'd4: begin // colour (pattern byte in vb_q)
+					nb[0] <= vb_q;
+					if(md_g1)         vb_addr <= col_mask & ({12'd0, nb[2][7:3]} | 17'h1FFC0);
+					else if(md_text2) vb_addr <= col_mask & ({8'd0, t2_col_idx} | 17'h1FE00);
+					else              vb_addr <= col_mask & ({4'd0, y_scr[7:6], nb[2], y_scr[2:0]} | 17'h1E000);
+				end
+				5'd6: begin // colour byte
+					if(md_text2) begin
+						if(fcell[2:0] == 3'd0) n_tcol <= vb_q;
+					end
+					else nb[1] <= vb_q;
+				end
+				default: ;
+			endcase
+		end
 	end
 end
 
-wire       txt_dot  = txt_run && chr_cnt != 0 && in_lines;
-wire [2:0] dot      = sub[4:2];
-wire       txt_bit  = cur_pat[3'd7 - dot];
-wire [3:0] fg       = R[7][7:4];
-wire [3:0] bg       = R[7][3:0];
+//============================================================================
+// Display: pixel colour
+//============================================================================
+wire        in_cells = run && fcell != 0;
+wire  [6:0] dcell    = fcell - 1'd1;
+wire  [2:0] px8      = sub[4:2];         // pixel 0..7 (256) or 0..5 (text1)
+wire  [3:0] px16     = sub[4:1];         // pixel 0..15 (512) or 0..5 (text2)
 
-wire [3:0] col_idx  = (screen_on && mode_text1 && txt_dot) ? (txt_bit ? fg : bg) : bg;
-wire [3:0] col      = (col_idx == 4'd0) ? bg : col_idx;   // colour 0 = transparent
-wire [8:0] rgb9     = palette[col];
+reg   [3:0] pix;                         // palette index
+reg   [7:0] pix8;                        // G7 direct colour
+reg         pix_tr;                      // transparent (colour 0 and TP=0)
+
+wire  [3:0] fg = R[7][7:4];
+wire  [3:0] bg = R[7][3:0];
+wire        t2_blink = blink_state & c_tcol[3'd7 - dcell[2:0]];
+wire  [7:0] g5b = cb[px16[3:2]];
+
+always @* begin
+	pix  = 0;
+	pix8 = 0;
+	if(md_text1) pix = cb[0][3'd7 - px8] ? fg : bg;
+	else if(md_text2) begin
+		if(t2_blink) pix = cb[0][3'd7 - px16[2:0]] ? (R[12][7:4] != 0 ? R[12][7:4] : R[12][3:0]) : R[12][3:0];
+		else         pix = cb[0][3'd7 - px16[2:0]] ? fg : bg;
+	end
+	else if(md_mc)  pix = px8[2] ? cb[0][3:0] : cb[0][7:4];
+	else if(md_g1 | md_g2 | md_g3) pix = cb[0][3'd7 - px8] ? cb[1][7:4] : cb[1][3:0];
+	else if(md_g4)  pix = px8[0] ? cb[px8[2:1]][3:0] : cb[px8[2:1]][7:4];
+	else if(md_g5)  begin
+		case(px16[1:0])
+			2'd0: pix = {2'b00, g5b[7:6]};
+			2'd1: pix = {2'b00, g5b[5:4]};
+			2'd2: pix = {2'b00, g5b[3:2]};
+			2'd3: pix = {2'b00, g5b[1:0]};
+		endcase
+	end
+	else if(md_g6)  pix = px16[0] ? cb[px16[3:1]][3:0] : cb[px16[3:1]][7:4];
+	else if(md_g7)  pix8 = cb[px8];
+	pix_tr = ~tp & (md_g7 ? (pix8 == 0) : (pix == 0));
+end
+
+// Border / backdrop: G7 = R#7 as direct colour, G5 = R#7 bits 3-2 / 1-0
+wire [3:0] border_idx = md_g5 ? {2'b00, hcnt[1] ? R[7][1:0] : R[7][3:2]} : R[7][3:0];
+
+wire in_display = disp_v & screen_on & in_cells;
+
+function [8:0] g7_rgb(input [7:0] c);     // GGGRRRBB -> {R,B,G}
+	g7_rgb = {c[4:2], (c[1:0] == 2'd3) ? 3'd7 : {c[1:0], 1'b0}, c[7:5]};
+endfunction
+
+reg  [8:0] rgb9;
+always @* begin
+	if(in_display && !pix_tr) rgb9 = md_g7 ? g7_rgb(pix8) : palette[pix];
+	else                      rgb9 = md_g7 ? g7_rgb(R[7]) : palette[border_idx];
+end
+
+//============================================================================
+// Video output
+//============================================================================
+localparam H_VIS_START = 202;     // end of left erase
+localparam H_VIS_END   = 1341;    // start of right erase
 
 always @(posedge clk) begin
-	hs     <= hcnt < H_SYNC_END;
+	hs     <= hcnt < 11'd100;
 	vs     <= vcnt < 9'd3;
-	hblank <= ~h_disp;
+	hblank <= (hcnt < H_VIS_START) || (hcnt >= H_VIS_END);
 	vblank <= vcnt < 9'd16;
-	if(h_disp && vcnt >= 9'd16) begin
+	if(hcnt >= H_VIS_START && hcnt < H_VIS_END && vcnt >= 9'd16) begin
 		r <= {rgb9[8:6], rgb9[8:6], rgb9[8:7]};
-		g <= {rgb9[5:3], rgb9[5:3], rgb9[5:4]};
-		b <= {rgb9[2:0], rgb9[2:0], rgb9[2:1]};
+		b <= {rgb9[5:3], rgb9[5:3], rgb9[5:4]};
+		g <= {rgb9[2:0], rgb9[2:0], rgb9[2:1]};
 	end
 	else {r, g, b} <= 0;
 end

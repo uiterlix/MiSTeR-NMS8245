@@ -22,6 +22,7 @@ AZ80_FILES = $(filter-out a-z80/toplevel/%,$(wildcard $(addprefix a-z80/,$(addsu
              a-z80/toplevel/z80_top_direct_n.v
 AZ80_INC   = $(addprefix -Ia-z80/,$(AZ80_DIRS))
 
+INC  = -I../rtl/vdp
 WARN = -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE
 
 .PHONY: all test boot run-boot clean
@@ -29,7 +30,7 @@ WARN = -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-CASEINCOMPLETE
 all: test
 
 obj_test/Vnms8245_core: $(CORE) tb_core.cpp
-	verilator --cc --exe --build -j 0 -O2 --Mdir obj_test --top-module nms8245_core $(WARN) $(CORE) tb_core.cpp
+	verilator --cc --exe --build -j 0 -O2 --Mdir obj_test --top-module nms8245_core $(WARN) $(INC) $(CORE) tb_core.cpp
 
 test: obj_test/Vnms8245_core
 	./obj_test/Vnms8245_core
@@ -37,7 +38,7 @@ test: obj_test/Vnms8245_core
 obj_boot/Vsim_system: $(CORE) $(AZ80_FILES) sim_system.sv tb_boot.cpp
 	verilator --cc --exe --build -j 0 -O3 --x-assign fast --x-initial fast --Mdir obj_boot \
 	    --top-module sim_system $(WARN) -Wno-lint -Wno-style -Wno-UNOPTFLAT -Wno-TIMESCALEMOD \
-	    $(AZ80_INC) -LDFLAGS -lz $(CORE) $(AZ80_FILES) sim_system.sv tb_boot.cpp
+	    $(AZ80_INC) $(INC) -LDFLAGS -lz $(CORE) $(AZ80_FILES) sim_system.sv tb_boot.cpp
 
 boot: obj_boot/Vsim_system
 

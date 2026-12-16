@@ -31,6 +31,10 @@ static void bus_idle() {
     top->cpu_m1_n = 1;   top->cpu_rfsh_n = 1;
 }
 
+// VDP VRAM reads return the byte the VDP fetched ahead; give it time to arrive
+// (up to ~29 + 16 + slot gap clocks), as real software has between accesses.
+static void vdp_settle() { for (int i = 0; i < 200; i++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); } }
+
 static uint8_t cycle_read(bool io, uint16_t a) {
     top->cpu_a = a;
     if (io) top->cpu_iorq_n = 0; else top->cpu_mreq_n = 0;
@@ -38,7 +42,7 @@ static uint8_t cycle_read(bool io, uint16_t a) {
     ticks(8);
     uint8_t d = top->cpu_din;
     bus_idle();
-    ticks(4);
+    ticks(io ? 70 : 4);
     return d;
 }
 
@@ -47,6 +51,14 @@ static void cycle_write(bool io, uint16_t a, uint8_t d) {
     top->cpu_dout = d;
     if (io) top->cpu_iorq_n = 0; else top->cpu_mreq_n = 0;
     top->cpu_wr_n = 0;
+    ticks(8);
+    bus_idle();
+    ticks(io ? 70 : 4);
+}
+
+// Port write followed by only 4 idle clocks: faster than any Z80 can
+static void cycle_write_fast(uint8_t p, uint8_t d) {
+    top->cpu_a = p; top->cpu_dout = d; top->cpu_iorq_n = 0; top->cpu_wr_n = 0;
     ticks(8);
     bus_idle();
     ticks(4);
@@ -190,20 +202,53 @@ int main(int argc, char** argv) {
     check("block 2 reg 0", in(0xB5), 0xFA);
 
     printf("VDP\n");
+    auto vram_rd = [](uint8_t hi, uint8_t lo) {     // set read address, return byte
+        out(0x99, lo); out(0x99, hi & 0x3F);
+        vdp_settle();
+        uint8_t v = in(0x98);
+        vdp_settle();
+        return v;
+    };
     out(0x99, 0x00); out(0x99, 0x40);      // write address 0000
     out(0x98, 0x11); out(0x98, 0x22);
+    check("VRAM 0000", vram_rd(0x00, 0x00), 0x11);
+    check("VRAM 0001 (auto increment)", in(0x98), 0x22);
+
+    // TMS modes (G1 after reset): the pointer wraps at 16 KB, R#14 unchanged
     out(0x99, 0xFF); out(0x99, 0x7F);      // write address 3FFF
-    out(0x98, 0x33);                       // ... and 4000 through the carry
-    out(0x98, 0x44);
-    vdp_reg(14, 0x00);                     // the carry moved R#14 to 1
-    out(0x99, 0x00); out(0x99, 0x00);      // read address 0000
-    check("VRAM 0000", in(0x98), 0x11);
-    check("VRAM 0001", in(0x98), 0x22);
-    vdp_reg(14, 0x01);                     // A16-A14 = 1
-    out(0x99, 0x00); out(0x99, 0x00);
-    check("VRAM 4000 via R#14", in(0x98), 0x44);
+    out(0x98, 0x33); out(0x98, 0x44);
+    check("G1: 3FFF written", vram_rd(0x3F, 0xFF), 0x33);
+    check("G1: pointer wrapped to 0000", vram_rd(0x00, 0x00), 0x44);
+
+    // MSX2 modes (G4): the pointer carries into R#14
+    vdp_reg(0, 0x06);
+    out(0x99, 0xFF); out(0x99, 0x7F);
+    out(0x98, 0x55); out(0x98, 0x66);
+    vdp_reg(14, 0x01);
+    check("G4: carry into R#14, 4000 written", vram_rd(0x00, 0x00), 0x66);
     out(0x9D, 0x00); out(0x9D, 0x00);      // mirrored control port
-    check("VRAM 4000 via mirror 9C/9D", in(0x9C), 0x44);
+    vdp_settle();
+    check("VRAM 4000 via mirror 9C/9D", in(0x9C), 0x66);
+    vdp_settle();
+
+    // G4 is not planar, G7 is: logical 0001 is physical 10000
+    vdp_reg(14, 0x00);
+    vdp_reg(0, 0x0E);                      // G7
+    out(0x99, 0x01); out(0x99, 0x40);
+    out(0x98, 0x77);
+    vdp_reg(0, 0x06);                      // back to G4 (linear)
+    vdp_reg(14, 0x04);
+    check("G7 interleave: logical 00001 -> physical 10000", vram_rd(0x00, 0x00), 0x77);
+    vdp_reg(14, 0x00);
+
+    // A second request while the first still waits for its slot is lost
+    out(0x99, 0x00); out(0x99, 0x48);      // write address 0800
+    cycle_write_fast(0x98, 0xAA);
+    cycle_write_fast(0x98, 0xBB);
+    check("too fast: first write done", vram_rd(0x08, 0x00), 0xAA);
+    check("too fast: second write lost", vram_rd(0x08, 0x01), 0x00);
+    vdp_reg(0, 0x00);
+
     vdp_reg(15, 1);
     check("S#1 ID = V9938", in(0x99) & 0x3E, 0x00);
     vdp_reg(15, 2);
