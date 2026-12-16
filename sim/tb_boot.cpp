@@ -112,7 +112,13 @@ int main(int argc, char** argv) {
         else if (a == "--every") every = atoi(next().c_str());
         else if (a == "--out") out_dir = next();
         else if (a == "--trace") trace_path = next();
-        else if (a == "--type") type_text = next();
+        else if (a == "--type") {
+            std::string t = next();
+            for (size_t i = 0; i < t.size(); i++) {   // \n in the argument means RETURN
+                if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'n') { type_text += '\n'; i++; }
+                else type_text += t[i];
+            }
+        }
         else if (a == "--type-at") type_at = atoi(next().c_str());
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }

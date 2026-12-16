@@ -48,3 +48,5 @@ roms/
 .DS_Store
 sim/obj_trace/
 sim/trace.log
+sim/obj_boot_t80/
+sim/obj_boot_az80/

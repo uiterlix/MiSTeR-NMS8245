@@ -1,9 +1,13 @@
 //============================================================================
-//  Simulation-only top level: nms8245_core + A-Z80
+//  Simulation-only top level: nms8245_core + CPU
 //
-//  On the FPGA the CPU is T80 (VHDL, see NMS8245.sv). Verilator cannot read
-//  VHDL, so the simulation uses A-Z80, a Z80 reconstructed from die analysis,
-//  clocked by a real 3.58 MHz clock derived from the core's clock enables.
+//  Default: the same T80pa as the FPGA build (NMS8245.sv), converted from
+//  VHDL to a Verilog netlist with GHDL (sim/t80/, tools/gen_t80_verilog.sh),
+//  clocked by clk_sys with the core's clock enables, exactly as on the FPGA.
+//
+//  With +define+SIM_AZ80: A-Z80, a Z80 reconstructed from die analysis,
+//  clocked by a real 3.58 MHz clock derived from the clock enables. Useful
+//  as a second opinion on CPU behaviour.
 //============================================================================
 
 module sim_system
@@ -53,6 +57,8 @@ always @(posedge clk) begin
 end
 
 wire [7:0] D;
+
+`ifdef SIM_AZ80
 wire       cpu_drive = ~cpu_rd_n | (~cpu_m1_n & ~cpu_iorq_n);   // read or interrupt acknowledge
 assign D = cpu_drive ? cpu_din : 8'hzz;
 
@@ -75,6 +81,35 @@ z80_top_direct_n cpu
 	.A(cpu_a),
 	.D(D)
 );
+`else
+T80pa cpu
+(
+	.RESET_n(~reset),
+	.R800_mode(1'b0),
+	.CLK(clk),
+	.CEN_p(cpu_ce_p),
+	.CEN_n(cpu_ce_n),
+	.WAIT_n(cpu_wait_n),
+	.INT_n(cpu_int_n),
+	.NMI_n(1'b1),
+	.BUSRQ_n(1'b1),
+	.M1_n(cpu_m1_n),
+	.MREQ_n(cpu_mreq_n),
+	.IORQ_n(cpu_iorq_n),
+	.RD_n(cpu_rd_n),
+	.WR_n(cpu_wr_n),
+	.RFSH_n(cpu_rfsh_n),
+	.HALT_n(),
+	.BUSAK_n(),
+	.OUT0(1'b0),
+	.A(cpu_a),
+	.DI(cpu_din),
+	.DO(D),
+	.REG(),
+	.DIRSet(1'b0),
+	.DIR(212'd0)
+);
+`endif
 
 nms8245_core core
 (
