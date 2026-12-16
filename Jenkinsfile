@@ -18,7 +18,10 @@ kind: Pod
 spec:
   containers:
   - name: verilator
-    image: debian:trixie-slim
+    # Same Verilator version as used for development (older ones reject
+    # constructs in the sources). The image's entrypoint is a wrapper script,
+    # so it is replaced by sleep like the other containers.
+    image: verilator/verilator:v5.044
     command:
     - sleep
     args:
@@ -64,9 +67,12 @@ spec:
         container('verilator') {
           sh '''
             set -e
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-              verilator make g++ zlib1g-dev >/dev/null
+            # The image is Ubuntu based; add the C++ toolchain if it lacks it.
+            if ! command -v g++ >/dev/null || ! command -v make >/dev/null || [ ! -f /usr/include/zlib.h ]; then
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                make g++ zlib1g-dev >/dev/null
+            fi
             verilator --version
 
             make -C sim test
