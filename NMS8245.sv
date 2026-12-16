@@ -228,6 +228,7 @@ wire        forced_scandoubler;
 wire [21:0] gamma_bus;
 wire [10:0] ps2_key;
 wire [15:0] joy_A, joy_B;
+wire [64:0] rtc;
 
 wire        img_mounted;
 wire        img_readonly;
@@ -259,6 +260,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.ps2_key(ps2_key),
 	.joystick_0(joy_A),
 	.joystick_1(joy_B),
+	.RTC(rtc),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
@@ -362,6 +364,7 @@ nms8245_core core
 	.joy1_n(joy1_n),
 	.joy2_n(joy2_n),
 	.cas_in(1'b0),
+	.rtc(rtc),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),

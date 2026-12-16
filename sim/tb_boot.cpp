@@ -140,6 +140,8 @@ int main(int argc, char** argv) {
 
     top = new Vsim_system;
     top->ps2_key = 0;
+    // MiSTer clock: Wed 16 Dec 2026, 23:30:00 (sent once at power-up)
+    top->rtc[0] = 0x16233000; top->rtc[1] = 0x00032612; top->rtc[2] = 0;
     top->reset = 1;
     SdImage<Vsim_system> sd;
     if (!disk_path.empty()) {
@@ -152,6 +154,7 @@ int main(int argc, char** argv) {
     }
     top->rom_wr = 0;
     for (int i = 0; i < 200; i++) tick();
+    top->rtc[2] = 1;
     top->reset = 0;
 
     const int W = 640, H = 320;

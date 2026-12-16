@@ -56,6 +56,7 @@ module nms8245_core
 	input   [5:0] joy1_n,         // active low: trigB trigA right left down up
 	input   [5:0] joy2_n,
 	input         cas_in,
+	input  [64:0] rtc,            // hps_io RTC (sets the clock at power-up)
 
 	// Disk image of drive A (hps_io block device 0, .dsk)
 	input         img_mounted,
@@ -332,14 +333,15 @@ wire [7:0] psg_rd = (psg_addr == 4'd14) ? psg_ioa : psg_q;
 // RTC (RP5C01)
 //----------------------------------------------------------------------------
 wire [7:0] rtc_q;
-rp5c01 rtc
+rp5c01 rtc_chip
 (
 	.clk(clk),
 	.reset(reset),
 	.wr_addr(io_wr_s & sel_rtc_a),
 	.wr_data(io_wr_s & sel_rtc_d),
 	.din(cpu_dout),
-	.dout(rtc_q)
+	.dout(rtc_q),
+	.rtc(rtc)
 );
 
 //----------------------------------------------------------------------------

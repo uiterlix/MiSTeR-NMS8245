@@ -424,6 +424,48 @@ int main(int argc, char** argv) {
     check("PPI bit set/reset", in(0xAA), 0xD2);
 
     printf("RTC\n");
+    // MiSTer clock: Wed 16 Dec 2026, 23:59:58
+    top->rtc[0] = 0x16235958; top->rtc[1] = 0x00032612; top->rtc[2] = 1;
+    ticks(4);
+    auto rtc_rd = [](int r) { out(0xB4, r); return in(0xB5) & 0x0F; };
+    auto rtc_wr = [](int r, int v) { out(0xB4, r); out(0xB5, v); };
+    rtc_wr(13, 0x08);                      // timer on, block 0
+    check("seconds 58",      rtc_rd(1) * 10 + rtc_rd(0), 58);
+    check("minutes 59",      rtc_rd(3) * 10 + rtc_rd(2), 59);
+    check("hours 23 (24-hour mode)", rtc_rd(5) * 10 + rtc_rd(4), 23);
+    check("day of week 3",   rtc_rd(6), 3);
+    check("date 16",         rtc_rd(8) * 10 + rtc_rd(7), 16);
+    check("month 12",        rtc_rd(10) * 10 + rtc_rd(9), 12);
+    check("year 46 (1980 + 46)", rtc_rd(12) * 10 + rtc_rd(11), 46);
+    rtc_wr(13, 0x09);                      // block 1
+    check("leap year counter 2", rtc_rd(11), 2);
+    rtc_wr(10, 0);                         // 12-hour mode: the registers are reread, 23 = 20 + 3 PM
+    rtc_wr(13, 0x08);
+    check("12-hour mode: 23 reads as 3 PM (20 + 3)", rtc_rd(5) * 10 + rtc_rd(4), 23);
+    rtc_wr(13, 0x09);
+    rtc_wr(10, 1);                         // back to 24 hours: "23" is now 23 h (openMSX regs2Time)
+    rtc_wr(13, 0x08);
+    check("... and back in 24-hour mode 23", rtc_rd(5) * 10 + rtc_rd(4), 23);
+    rtc_wr(5, 2); rtc_wr(4, 3);            // 23 h again
+    rtc_wr(14, 0x01);                      // test: seconds at 16384 Hz
+    ticks(1311 * 3);
+    rtc_wr(14, 0x00);
+    check("test mode: next day 00:00", rtc_rd(5) * 10 + rtc_rd(4) + rtc_rd(3) * 10 + rtc_rd(2), 0);
+    check("... date 17", rtc_rd(8) * 10 + rtc_rd(7), 17);
+    check("... day of week 4", rtc_rd(6), 4);
+    rtc_wr(8, 3); rtc_wr(7, 1);            // 31 December
+    rtc_wr(14, 0x04);                      // test: days at 16384 Hz
+    ticks(1311);
+    rtc_wr(14, 0x00);
+    check("new year: month 1", rtc_rd(10) * 10 + rtc_rd(9), 1);
+    check("... year 47", rtc_rd(12) * 10 + rtc_rd(11), 47);
+    rtc_wr(13, 0x09);
+    check("... leap year counter 3", rtc_rd(11), 3);
+    rtc_wr(0, 0x0F);                       // block 1 reg 0 does not exist
+    check("block 1 reg 0 reads 0", rtc_rd(0), 0);
+    rtc_wr(13, 0x08);
+    rtc_wr(1, 0x07); rtc_wr(0, 0x09);      // 79 seconds -> carries a minute
+    check("79 s carries into the minutes", rtc_rd(1) * 10 + rtc_rd(0), 19);
     out(0xB4, 13); out(0xB5, 0x02);        // block 2
     out(0xB4, 0);  out(0xB5, 0x0A);
     out(0xB4, 13); out(0xB5, 0x00);        // block 0

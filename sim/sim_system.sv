@@ -20,6 +20,7 @@ module sim_system
 	input   [7:0] rom_data,
 
 	input  [10:0] ps2_key,
+	input  [64:0] rtc,
 
 	input         img_mounted,
 	input         img_readonly,
@@ -152,6 +153,7 @@ nms8245_core core
 	.joy1_n(6'h3F),
 	.joy2_n(6'h3F),
 	.cas_in(1'b0),
+	.rtc(rtc),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
