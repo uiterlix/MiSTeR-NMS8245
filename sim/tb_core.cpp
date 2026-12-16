@@ -588,6 +588,26 @@ int main(int argc, char** argv) {
     check("row 2 with A pressed", in(0xA9), 0xBF);
     press_key(0x1C, false, false);
     check("row 2 after release", in(0xA9), 0xFF);
+    // ghosting: A (2/6) and I (3/6) share column 6, so C (3/0) also shows in row 2
+    press_key(0x1C, false, true); press_key(0x43, false, true); press_key(0x21, false, true);
+    check("ghosting: row 2 reads A + ghost of C", in(0xA9), 0xBE);
+    out(0xAA, 0x53);
+    check("... row 3 reads I + C", in(0xA9), 0xBE);
+    press_key(0x21, false, false);
+    out(0xAA, 0x52);
+    check("... C released: ghost gone", in(0xA9), 0xBF);
+    press_key(0x1C, false, false); press_key(0x43, false, false);
+    // SHIFT/GRAPH/CODE are not ghosted into other rows: F1 (6/5) and 5 (0/5)
+    // connect rows 0 and 6, then SHIFT (6/0) and 1 (0/1)
+    press_key(0x05, false, true); press_key(0x2E, false, true);
+    press_key(0x12, false, true); press_key(0x16, false, true);
+    out(0xAA, 0x50);
+    check("SHIFT not ghosted into row 0", in(0xA9), 0xDD);
+    out(0xAA, 0x56);
+    check("row 6 gets the ghost of 1", in(0xA9), 0xDC);
+    press_key(0x05, false, false); press_key(0x2E, false, false);
+    press_key(0x12, false, false); press_key(0x16, false, false);
+    out(0xAA, 0x52);
     out(0xAB, 0x0F);                       // set bit 7 of port C (key click)
     check("PPI bit set/reset", in(0xAA), 0xD2);
 

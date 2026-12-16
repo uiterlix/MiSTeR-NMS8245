@@ -17,7 +17,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
-| Keyboard (international) | `rtl/keyboard.sv` | done, no ghosting yet |
+| Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
 | Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below) |
 | Cassette, printer | | not yet |
 

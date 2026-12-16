@@ -16,7 +16,12 @@
 //  PC mapping: Left Alt = GRAPH, Right Alt = CODE, F8 = STOP, F7 = SELECT,
 //  End = SELECT, Right Ctrl = DEAD.
 //
-//  TODO: key ghosting (openMSX: key_ghosting_sgc_protected = true)
+//  Key ghosting as on the real keyboard (openMSX doKeyGhosting with
+//  key_ghosting_sgc_protected, as configured for the NMS 8245): when two rows
+//  share a pressed column, each also reads the other's pressed keys, except
+//  that SHIFT, GRAPH and CODE (row 6, behind diodes) are not passed to other
+//  rows. One step of this per clock from the pressed keys, repeated until
+//  nothing changes (at most 9 clocks after a key event).
 //============================================================================
 
 module keyboard
@@ -132,16 +137,33 @@ always @* begin
 	endcase
 end
 
+reg [7:0] ghost[9];               // what the rows read, 1 = pressed
+reg       restart;
+
 always @(posedge clk) begin
 	old_stb <= ps2_key[10];
+	restart <= 0;
 	if(reset) begin
 		for(int i = 0; i < 9; i++) matrix[i] <= 8'h00;
+		restart <= 1;
 	end
 	else if(old_stb != ps2_key[10] && k_valid) begin
 		matrix[k_row][k_bit] <= pressed;
+		restart <= 1;
 	end
 end
 
-assign data = (row < 4'd9) ? ~matrix[row] : 8'hFF;
+reg [7:0] g;
+always @(posedge clk) begin
+	for(int i = 0; i < 9; i++) begin
+		g = ghost[i];
+		for(int j = 0; j < 9; j++)
+			if(j != i && (ghost[i] & ghost[j]) != 0)
+				g = g | ((j == 6) ? (ghost[j] & 8'hEA) : ghost[j]);
+		ghost[i] <= restart ? matrix[i] : g;
+	end
+end
+
+assign data = (row < 4'd9) ? ~ghost[row] : 8'hFF;
 
 endmodule
