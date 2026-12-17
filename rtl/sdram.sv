@@ -5,8 +5,14 @@
 //  minimum period, so every timing (tRCD, tRP, tRC, tRFC) is met in one or two
 //  clocks. One byte per access: ACTIVE, READ/WRITE with auto-precharge, CAS
 //  latency 2. SDRAM_CLK is the inverted system clock (see the top level),
-//  so the chip samples commands half a clock after they are set up and read
-//  data is taken 3 clocks after the READ command.
+//  so the chip samples commands half a clock after they are set up. With
+//  CAS latency 2 and burst length 1 the chip drives read data from tAC
+//  after its first clock edge following the READ (1.5 system clocks after
+//  the controller issued it) to tOH after the second (2.5 clocks), then
+//  floats the bus: the data is taken 2 clocks after the READ command, in
+//  the middle of that window. (Taking it at 3 clocks read a floating bus:
+//  cartridges failed on the MiSTer while the simulation, whose chip model
+//  had the same one-clock error, passed.)
 //
 //  A request is a one-clock pulse of rd or wr with addr/din valid; ready
 //  pulses when the access is done (dout valid for a read). A request that
@@ -15,7 +21,7 @@
 //  7.4 us (8192 rows per 64 ms needs 7.8 us).
 //
 //  Worst case read latency from rd to ready: 2 clocks of a running refresh
-//  plus 5 = 7 clocks (330 ns), well inside a Z80 memory read.
+//  plus 4 = 6 clocks (280 ns), well inside a Z80 memory read.
 //============================================================================
 
 module sdram
@@ -184,7 +190,7 @@ always @(posedge clk) begin
 			end
 			else begin
 				cmd   <= CMD_READ;
-				wcnt  <= 3'd2;
+				wcnt  <= 3'd1;
 				state <= S_WAIT;
 			end
 		end

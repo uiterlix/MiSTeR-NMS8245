@@ -1,9 +1,12 @@
 // SDRAM chip model for the simulations (32 MB, 4 banks, 8192 rows, 512
 // columns, CAS latency 2). step() is called once per clock after the rising
 // edge: it sees the command the controller registered on that edge, which a
-// real chip samples half a clock later on the inverted SDRAM_CLK. Read data
-// appears on DQ after two more edges and stays for one clock only, so a
-// controller that samples too early or too late reads garbage (0xDEAD).
+// real chip samples half a clock later on the inverted SDRAM_CLK (chip edge
+// S0). With CAS latency 2 the data is driven from tAC after chip edge S1 to
+// tOH after S2, then the bus floats: the controller's only clock edge in
+// that window is the second one after the READ. The model shows the data
+// for exactly that edge; a controller that samples earlier or later reads
+// garbage (0xDEAD).
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -36,7 +39,7 @@ template <class T> struct SdramModel {
         case 4: { // WRITE
             if (!open[bank]) { errors++; fprintf(stderr, "SDRAM: access to closed bank %d\n", bank); }
             uint32_t i = widx(bank, row[bank], top->SDRAM_A & 0x1FF);
-            if (cmd == 5) { pdata = mem[i]; pend = 2; }
+            if (cmd == 5) { pdata = mem[i]; pend = 1; }
             else {
                 if (!top->SDRAM_DQ_OE) { errors++; fprintf(stderr, "SDRAM: write without DQ driven\n"); }
                 uint16_t d = top->SDRAM_DQ_O;
