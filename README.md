@@ -9,7 +9,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 
 | Part | Implementation | Status |
 |---|---|---|
-| Z80 @ 3.58 MHz + M1 wait | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
+| Z80 @ 3.55 MHz + M1 wait | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
 | S-3527 MSX-ENGINE: PPI, slots, mapper | `rtl/nms8245_core.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/psg.sv` | done, after openMSX: the same output as openMSX step for step (see below); port directions ignored, like the S-3527 |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
@@ -109,9 +109,38 @@ frames/               boot simulation output (git-ignored)
 sys/                  MiSTer framework (unchanged)
 ```
 
-Clocks: `clk_sys` = 21.477270 MHz master clock. The CPU runs at clk/6 and the
-VDP at 1368 clocks per line. `clk_vid` = 4 x master clock, for the
-scandoubler.
+Clocks: `clk_sys` = 21.328125 MHz master clock, the NMS 8245's own crystal
+(see *Hardware sources*), not the 21.477270 MHz of most MSX computers. The
+CPU runs at clk/6 (3.5547 MHz) and the VDP at 1368 clocks per line, so a PAL
+frame takes 1/49.8 s. `clk_vid` = 4 x master clock, for the scandoubler. The
+RTC, the disk drive, the cassette and the mouse keep real time
+(`CLK_HZ` parameter of `nms8245_core`).
+
+## Hardware sources
+
+What the core is checked against besides openMSX:
+
+- **Philips NMS8245/00/16 service manual** (1987; scanned by Hans Otten,
+  [archive.org](https://archive.org/details/philipsnms8245sm)). Parts
+  list: Z80A, S-3527 MSX-ENGINE, V9938, WD2793 (`2793`), RP5C01, eight
+  41464 64Kx4 DRAMs (128 KB RAM + 128 KB VRAM), PAL encoder, 3.5" 1 MB
+  drive: the same as the core. Crystals: X1 4 MHz (FDC), X2 32.768 kHz
+  (RTC), **X3 21.328125 MHz**, with the VDP's CPU clock output adjusted
+  to "3.554.685 ± 200 Hz". That makes the CPU 0.7% slower than on other
+  MSX computers. An NMS 8245 owner measured 3.55 MHz
+  ([msx.org](https://www.msx.org/forum/msx-talk/hardware/msx-z80-clock-frequency)).
+  openMSX runs every machine at 3.58 MHz, so the core differs from it here
+  by design. For the lockstep comparisons with openMSX, build the
+  simulation with `make boot CLK_HZ=21477270` (objects in
+  `obj_boot_t80_omsx`).
+- **openMSX's machine file** `Philips_NMS_8245.xml`, which records
+  measurements on real machines: the S-3527 port mirrors, mapper read-back
+  (unused bits 1), PSG port directions ignored, the power-up RAM pattern,
+  the sub ROM without mirrors, and the disk ROM in page 1 only with FDC
+  registers in pages 1 and 2. The core follows all of them.
+- **msx.org wiki**: Zilog Z8400APS CPU, keyboard variants (/00 Dutch
+  QWERTY, /16 Spanish with Ñ, /19 French AZERTY; the Phonola NMS 8245 is
+  a rebadged /00).
 
 ## V9938
 

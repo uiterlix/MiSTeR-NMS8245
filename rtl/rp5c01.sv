@@ -22,9 +22,9 @@
 //  TODO: battery-backed save of blocks 2 and 3 (settings of the NMS 8245).
 //============================================================================
 
-module rp5c01
+module rp5c01 #(parameter int CLK_HZ = 21328125)   // master clock (NMS 8245: 21.328125 MHz)
 (
-	input        clk,             // 21.477270 MHz
+	input        clk,             // master clock, CLK_HZ
 	input        reset,
 	input        wr_addr,
 	input        wr_data,
@@ -33,7 +33,6 @@ module rp5c01
 	input [64:0] rtc              // hps_io RTC: {toggle, BCD weekday, year, month, date, hour, min, sec}
 );
 
-localparam int CLK_HZ = 21477270;
 
 reg  [3:0] regsel;
 reg  [3:0] mode;               // TE AE M1 M0

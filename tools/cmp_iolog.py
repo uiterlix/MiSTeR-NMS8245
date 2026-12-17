@@ -15,6 +15,9 @@ show up 2 T-states (0.56 us) late in the comparison.
 """
 import sys
 
+# simulation clocks to openMSX time at openMSX's master clock: for runs that
+# use the disk drive or the RTC (real time), build the simulation with
+# make boot CLK_HZ=21477270 (the NMS 8245 itself has 21.328125 MHz)
 CLK_MHZ = 21.47727
 
 def strip(seq):

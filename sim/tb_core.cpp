@@ -175,7 +175,7 @@ static void press_key(uint8_t code, bool ext, bool pressed) {
 // track with the C byte of sector R at 162 + 658 * (R - 1), data 44 bytes
 // after it, first DRQ 2 bytes after the data mark.
 //----------------------------------------------------------------------------
-static const double US = 21.47727;                 // clocks per microsecond
+static const double US = CLK_HZ / 1e6;             // clocks per microsecond
 static uint8_t sec_byte(uint32_t lsec, uint32_t i) { return (uint8_t)(lsec * 13 + i * 7 + (i >> 8)); }
 
 static uint8_t fdc_st()  { return rd(0x7FF8); }
@@ -815,7 +815,7 @@ int main(int argc, char** argv) {
         };
         move(5, 3, 0); move(0, 0, 0);          // 5 right, 3 up
         psg_w(15, 0x00);                       // strobe low first
-        ticks(21477 * 2);                      // > 1.5 ms: sequence restarts
+        ticks(CLK_HZ / 500);                      // > 1.5 ms: sequence restarts
         int n[4];
         psg_w(15, 0x10); n[0] = port_a();      // latch, X high
         psg_w(15, 0x00); n[1] = port_a();      // X low
@@ -829,13 +829,13 @@ int main(int argc, char** argv) {
         psg_w(15, 0x00); int z1 = port_a();
         check("second sequence reads 0", ((z0 & 0x0F) << 4) | (z1 & 0x0F), 0);
         move(-200, 0, 1);                      // 200 left, left button
-        ticks(21477 * 2);
+        ticks(CLK_HZ / 500);
         psg_w(15, 0x10); n[0] = port_a();
         psg_w(15, 0x00); n[1] = port_a();
         check("200 left is clamped to +127", ((n[0] & 0x0F) << 4) | (n[1] & 0x0F), 0x7F);
         check("left button = trigger A low", n[0] & 0x30, 0x20);
         psg_w(15, 0x10); psg_w(15, 0x00);
-        ticks(21477 * 2);
+        ticks(CLK_HZ / 500);
         psg_w(15, 0x10); n[0] = port_a();
         psg_w(15, 0x00); n[1] = port_a();
         check("the remaining 73 comes next", ((n[0] & 0x0F) << 4) | (n[1] & 0x0F), 73);

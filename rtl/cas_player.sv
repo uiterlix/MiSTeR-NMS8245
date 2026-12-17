@@ -18,9 +18,9 @@
 //  sample (1434 clocks), preparing one takes far less.
 //============================================================================
 
-module cas_player
+module cas_player #(parameter int CLK_HZ = 21328125)   // master clock (NMS 8245: 21.328125 MHz)
 (
-	input             clk,             // 21.477270 MHz
+	input             clk,             // master clock, CLK_HZ
 	input             dl,              // image download
 	input             dl_wr,
 	input      [20:0] dl_addr,
@@ -36,7 +36,6 @@ module cas_player
 	output            active           // tape moving and not at its end
 );
 
-localparam int CLK_HZ   = 21477270;
 localparam int RATE     = 14976;            // 4 * 3744
 localparam [15:0] LONG_SIL  = 16'd29952;    // 2 s
 localparam [15:0] SHORT_SIL = 16'd14976;    // 1 s

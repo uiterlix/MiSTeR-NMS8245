@@ -10,9 +10,9 @@
 //  as a second opinion on CPU behaviour.
 //============================================================================
 
-module sim_system
+module sim_system #(parameter int CLK_HZ = 21328125)
 (
-	input         clk,            // 21.477270 MHz
+	input         clk,            // master clock (CLK_HZ)
 	input         reset,
 
 	input         rom_wr,
@@ -170,7 +170,7 @@ T80pa cpu
 );
 `endif
 
-nms8245_core core
+nms8245_core #(.CLK_HZ(CLK_HZ)) core
 (
 	.clk(clk),
 	.reset(reset),

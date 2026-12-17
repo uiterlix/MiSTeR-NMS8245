@@ -13,7 +13,7 @@
 //  Movement is taken 1:1 from the PS/2 counts.
 //============================================================================
 
-module mouse
+module mouse #(parameter int CLK_HZ = 21328125)   // master clock (NMS 8245: 21.328125 MHz)
 (
 	input             clk,
 	input             reset,
@@ -23,7 +23,6 @@ module mouse
 	output      [5:0] port_n          // trigB trigA right left down up (pin levels)
 );
 
-localparam int CLK_HZ = 21477270;
 localparam [15:0] TIMEOUT = 16'(CLK_HZ * 15 / 10000);   // 1.5 ms
 
 localparam [2:0] XHIGH1 = 0, XLOW1 = 1, YHIGH1 = 2, YLOW1 = 3,

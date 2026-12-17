@@ -24,12 +24,19 @@
 //  any later version.
 //============================================================================
 
-module nms8245_core
+module nms8245_core #(
+	// Master clock. The NMS 8245 has a 21.328125 MHz crystal (service
+	// manual: X3; VDP CPUCLK adjusted to 3.554685 MHz), not the usual
+	// 21.477270 MHz: CPU 3.5547 MHz, PAL frame 49.8 Hz. The VDP, CPU, PSG and
+	// SCC follow it; the RTC (32.768 kHz crystal), the FDC and drive (4 MHz
+	// crystal), the cassette and the mouse keep real time with it.
+	parameter int CLK_HZ = 21328125
+)
 (
-	input         clk,            // 21.477270 MHz master clock
+	input         clk,            // master clock (CLK_HZ)
 	input         reset,
 
-	// CPU clock enables (3.58 MHz = clk / 6), rising and falling phase
+	// CPU clock enables (clk / 6), rising and falling phase
 	output        cpu_ce_p,
 	output        cpu_ce_n,
 
@@ -298,7 +305,7 @@ wire [7:0] ram_rd = ram_q;
 // WD2793 floppy controller and drive A (see rtl/fdc)
 //----------------------------------------------------------------------------
 wire [7:0] fdc_q;
-philips_fdc fdc
+philips_fdc #(.CLK_HZ(CLK_HZ)) fdc
 (
 	.clk(clk),
 	.reset(reset),
@@ -338,7 +345,7 @@ always @(posedge clk) if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= cp
 // Port A: joystick (selected by port B bit 6), keyboard layout, cassette in
 // MSX mouse on joystick port 1 or 2 (strobe on pin 8 = port B bit 4 / 5)
 wire [5:0] mouse_n;
-mouse mouse
+mouse #(.CLK_HZ(CLK_HZ)) mouse
 (
 	.clk(clk),
 	.reset(reset),
@@ -377,7 +384,7 @@ wire [7:0] psg_rd = (psg_addr == 4'd14) ? psg_ioa : psg_q;
 // RTC (RP5C01)
 //----------------------------------------------------------------------------
 wire [7:0] rtc_q;
-rp5c01 rtc_chip
+rp5c01 #(.CLK_HZ(CLK_HZ)) rtc_chip
 (
 	.clk(clk),
 	.reset(reset),
@@ -494,7 +501,7 @@ wire        cas_dl = cart_dl & (cart_dl_slot == 2'd2);
 wire        cas_rd_req, cas_bit;
 wire [20:0] cas_rd_addr;
 
-cas_player cas
+cas_player #(.CLK_HZ(CLK_HZ)) cas
 (
 	.clk(clk),
 	.dl(cas_dl),

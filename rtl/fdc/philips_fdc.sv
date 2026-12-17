@@ -29,9 +29,9 @@
 //  module's microseconds, and with it the disk rotation) holds still.
 //============================================================================
 
-module philips_fdc
+module philips_fdc #(parameter int CLK_HZ = 21328125)   // master clock (NMS 8245: 21.328125 MHz)
 (
-	input             clk,            // 21.477270 MHz
+	input             clk,            // master clock, CLK_HZ
 	input             reset,
 
 	input             sel,
@@ -56,7 +56,6 @@ module philips_fdc
 	input             sd_buff_wr
 );
 
-localparam int CLK_HZ   = 21477270;
 localparam [17:0] ROT_US = 18'd200000;
 localparam [17:0] IDX_US = 18'd4000;
 localparam [12:0] TRK_LEN = 13'd6250;
@@ -1076,7 +1075,7 @@ always @(posedge clk) begin
 
 `ifdef FDC_TRACE
 	clk_cnt <= clk_cnt + 1'd1;
-	if(!reset && sel && wr) $display("FDCW %.6f %0d %02X", $itor(clk_cnt) / 21477270.0, a, din);
+	if(!reset && sel && wr) $display("FDCW %.6f %0d %02X", $itor(clk_cnt) / $itor(CLK_HZ), a, din);
 	if(!reset) begin
 		if(cmd_pend && e_state == E_IDLE && !ph && !(sel & wr & (a == 3'd0)))
 			$display("FDC %0d us: command %02X  trk %0d sec %0d data %0d head %0d", cmd_t, cmd_val, trk, sec, dreg, head);

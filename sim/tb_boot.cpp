@@ -247,12 +247,12 @@ int main(int argc, char** argv) {
         psg_phase++;
         if (top->fdd_led != old_led) {
             old_led = top->fdd_led;
-            printf("%8.3f s  drive A motor %s\n", cycles / 21477270.0, old_led ? "on" : "off");
+            printf("%8.3f s  drive A motor %s\n", cycles / (double)CLK_HZ, old_led ? "on" : "off");
         }
         static bool old_cas = false;
         if (top->cas_active != old_cas) {
             old_cas = top->cas_active;
-            printf("%8.3f s  tape %s\n", cycles / 21477270.0, old_cas ? "moving" : "stopped");
+            printf("%8.3f s  tape %s\n", cycles / (double)CLK_HZ, old_cas ? "moving" : "stopped");
         }
 
         // CPU bus trace
@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
                 char path[512];
                 snprintf(path, sizeof(path), "%s/frame_%04d.png", out_dir.c_str(), frame);
                 write_png(path, W, H, fb);
-                printf("frame %4d  t=%6.2fs  PC=%04X  clock %llu  -> %s\n", frame, cycles / 21477270.0, last_pc,
+                printf("frame %4d  t=%6.2fs  PC=%04X  clock %llu  -> %s\n", frame, cycles / (double)CLK_HZ, last_pc,
                        (unsigned long long)cycles, path);
                 fflush(stdout);
             }
@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
             if (!type_text.empty() && !typing_scheduled && frame == type_at) {
                 typing_scheduled = true;
                 uint64_t t = cycles;
-                const uint64_t gap = 21477270 / 25;     // 40 ms per event (2 keyboard scans)
+                const uint64_t gap = CLK_HZ / 25;     // 40 ms per event (2 keyboard scans)
                 for (char c : type_text) {
                     uint8_t code; bool shift;
                     if (!ps2_for(c, code, shift)) continue;
@@ -340,7 +340,7 @@ int main(int argc, char** argv) {
     }
 
     printf("first M1 cycle: M1 low for %d CPU clocks (T1..T2 = 2, with one wait state = 3)\n", first_m1_clocks);
-    printf("simulated %.2f s (%llu clocks)\n", cycles / 21477270.0, (unsigned long long)cycles);
+    printf("simulated %.2f s (%llu clocks)\n", cycles / (double)CLK_HZ, (unsigned long long)cycles);
     if (!disk_path.empty())
         printf("disk: %llu track reads, %llu sector writes\n", (unsigned long long)sd.reads, (unsigned long long)sd.writes);
     if (sdr.errors) printf("SDRAM: %llu protocol errors\n", (unsigned long long)sdr.errors);

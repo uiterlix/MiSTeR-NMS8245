@@ -220,8 +220,8 @@ localparam CONF_STR = {
 ////////////////////   CLOCKS   ///////////////////
 
 wire locked;
-wire clk_sys;     // 21.477270 MHz master clock (6x 3.579545 MHz)
-wire clk_vid;     // 85.909080 MHz video clock (4x master)
+wire clk_sys;     // 21.328125 MHz master clock: the NMS 8245's crystal (CPU = /6)
+wire clk_vid;     // 85.312500 MHz video clock (4x master)
 
 pll pll
 (
