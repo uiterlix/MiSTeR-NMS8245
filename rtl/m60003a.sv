@@ -21,7 +21,10 @@
 //                   the whole byte
 //        7FFD       drive latch: bits 1:0 drive select (00/10 = DS0,
 //                   01 = DS1, 11 = none), bit 7 MOTOR-ON; reads back the
-//                   byte with bit 2 = disk changed (active low)
+//                   byte with bit 2 = disk changed (active low). The
+//                   drive cable has no disk-change line and the schematic
+//                   does not show where the gate array gets this bit; it
+//                   is kept as openMSX has it (unverified)
 //        7FFF       read: bit 7 = /DRQ, bit 6 = /INTRQ of the WD2793
 //      (latch layout and read-back as openMSX PhilipsFDC.cc)
 //

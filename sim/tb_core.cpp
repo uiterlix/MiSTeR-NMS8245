@@ -721,10 +721,10 @@ int main(int argc, char** argv) {
     wr(0xFFFF, 0xAC);                      // page 1 -> 3-3
     check("4000 = ROM[C000]", rd(0x4000), rom_byte(0xC000));
     check("7FF7 = ROM[FFF7]", rd(0x7FF7), rom_byte(0xFFF7));
-    check("7FF8: busy with the reset Restore, no disk", rd(0x7FF8), 0x81);
+    check("7FF8: busy with the reset Restore (READY tied high: bit 7 = 0)", rd(0x7FF8), 0x01);
     check("7FFF: no INTRQ, no DRQ", rd(0x7FFF), 0xFF);
     wr(0x7FF8, 0xD0);                      // force interrupt
-    check("7FF8 after force interrupt", rd(0x7FF8), 0x80);
+    check("7FF8 after force interrupt", rd(0x7FF8), 0x00);
     check("7FFF: D0 gives no INTRQ", rd(0x7FFF), 0xFF);
     wr(0x7FF8, 0xD8);                      // immediate interrupt
     check("7FFF: INTRQ after D8", rd(0x7FFF), 0xBF);

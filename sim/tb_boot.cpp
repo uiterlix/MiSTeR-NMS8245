@@ -13,8 +13,11 @@
 //           little endian), the register writes (FFFFh, register + 256 x
 //           clocks since the step, value) and the markers (FFFEh, value, 0)
 //           from reset to marker FFh
-// --type    type this text on the keyboard once BASIC is up (\n = RETURN)
-// --type-at frame at which typing starts (default 520, BASIC is up by then)
+// --type    type this text on the keyboard once BASIC is up (\n = RETURN,
+//           \p = pause 2 s, e.g. while the disk is busy: keys typed during
+//           disk access are lost, as on the real machine)
+// --type-at frame at which typing starts (default 640; without a disk BASIC
+//           is up at frame 592, the disk ROM waits for its timeout)
 // --disk    .dsk image in drive A (inserted before reset)
 // --disk-out write the image back here at the end (writes are kept in memory)
 // --cart1, --cart2  ROM image in cartridge slot 1 / 2 (loaded into SDRAM)
@@ -142,7 +145,7 @@ int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
 
     std::string rom_path, out_dir = "frames", trace_path, marks_path, psg_path, type_text;
-    int type_at = 520;
+    int type_at = 640;
     std::string disk_path, disk_out, cart_path[2], cas_path;
     int cart_type[2] = {0, 0};
     int frames = 300, every = 25;
@@ -161,6 +164,7 @@ int main(int argc, char** argv) {
             std::string t = next();
             for (size_t i = 0; i < t.size(); i++) {   // \n in the argument means RETURN
                 if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'n') { type_text += '\n'; i++; }
+                else if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'p') { type_text += '\x01'; i++; }
                 else type_text += t[i];
             }
         }
@@ -335,6 +339,7 @@ int main(int argc, char** argv) {
                 uint64_t t = cycles;
                 const uint64_t gap = CLK_HZ / 25;     // 40 ms per event (2 keyboard scans)
                 for (char c : type_text) {
+                    if (c == '\x01') { t += 2 * (uint64_t)CLK_HZ; continue; }   // \p: pause 2 s
                     uint8_t code; bool shift;
                     if (!ps2_for(c, code, shift)) continue;
                     if (shift) keys.push_back({t += gap, 0x12, true});

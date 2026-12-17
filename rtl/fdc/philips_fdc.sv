@@ -134,7 +134,12 @@ wire sel_a    = ds0;
 assign motor_a = sel_a & motor_on;
 assign led     = motor_a;
 
-wire ready    = sel_a & inserted;
+// READY (pin 32) is tied to +5 V on the NMS 8245 main board (service manual
+// page 18): the controller never sees a drive that is not ready, and the
+// drive cable has no READY line. Without a disk (or with the motor off)
+// there are no index pulses, so a type II command waits until the disk ROM
+// gives up and sends Force Interrupt. (openMSX: ready = disk inserted.)
+wire ready    = 1'b1;
 wire idx_ok   = motor_a & inserted;
 wire index_p  = idx_ok & (angle < IDX_US);
 wire track00  = motor_a & (head == 0);                        // Philips: signals need the motor
