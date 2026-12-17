@@ -608,15 +608,15 @@ static void test_sram() {
     check("SRAM available", top->sav_avail, 1);
     out(0xA8, 0xAA);
     wr(0x7000, 0x10);
-    check("7000=10h: 8000 reads SRAM, blank (0)", rd12(0x8000), 0x00);
+    check("7000=10h: 8000 reads SRAM, blank (FF)", rd12(0x8000), 0xFF);
     wr(0x8001, 0x42);
     check("8001 written", rd12(0x8001), 0x42);
     check("... mirrored every 2 KB (8801)", rd12(0x8801), 0x42);
-    check("... (BFFF = 07FF)", rd12(0xBFFF), 0x00);
+    check("... (BFFF = 07FF)", rd12(0xBFFF), 0xFF);
     wr(0x6000, 0x10);
     check("6000=10h: 4001 reads SRAM", rd12(0x4001), 0x42);
     wr(0x4002, 0x77);
-    check("... no writes in 4000-7FFF", rd12(0x4002), 0x00);
+    check("... no writes in 4000-7FFF", rd12(0x4002), 0xFF);
     out(0xA8, 0x55);
     wr(0x7000, 0x10);
     check("slot 1's SRAM is separate (8010)", rd12(0x8010), 0x5A);
@@ -637,7 +637,7 @@ static void test_sram() {
     wr(0x7000, 0x22);
     check("block 2 at 8000 too", rd12(0x8000), 0x77);
     wr(0x7000, 0x21);
-    check("block 1 differs", rd12(0x8000), 0x00);
+    check("block 1 differs", rd12(0x8000), 0xFF);
     out(0xA8, 0x00);
     w0 = sav.writes;
     pulse_save();

@@ -7,8 +7,9 @@
 //  mounted with size 0.
 //
 //  - Mount: the SRAM (32 KB, the largest) is filled from the file, the part
-//    the file does not cover with zeros (openMSX: "assuming blank SRAM
-//    content"). The machine is held in reset meanwhile (busy_load).
+//    the file does not cover with FFh (openMSX: "assuming blank SRAM
+//    content", Ram::clear's FFh). The machine is held in reset meanwhile
+//    (busy_load).
 //  - load_req (OSD "Reload SRAM"): the same again.
 //  - save_req (OSD "Save SRAM", or the OSD opening with Autosave on): if
 //    the SRAM was written since it was loaded or saved and the owner's
@@ -89,7 +90,7 @@ reg [63:0] msize;
 reg        mro;
 
 assign addr      = {blk[5:0], pos};
-assign din       = zero ? 8'h00 : b_q;
+assign din       = zero ? 8'hFF : b_q;
 assign busy_load = mnt | mounted | (state >= S_LD_BLK && state <= S_LD_WAIT);
 
 always @(posedge clk) begin

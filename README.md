@@ -276,7 +276,7 @@ follow openMSX `RomAscii8_8` and `RomAscii16_2`. They can't be guessed,
 because openMSX finds these games in its database, so set them in the OSD.
 Saving works the usual MiSTer way: loading a cartridge mounts
 `saves/MSX-PHILIPS-NMS8245/<rom name>.sav`. Its contents are loaded into the
-SRAM (the machine stays in reset meanwhile). A missing file means blank SRAM,
+SRAM (the machine stays in reset meanwhile). A missing file means blank SRAM (FFh, like openMSX),
 and the file is created on the first save. The SRAM is saved with
 *Save SRAM*, or whenever the OSD opens (*Autosave SRAM*, on by default), but
 only if the game wrote to it. *Reload SRAM* loads the file again. MiSTer
