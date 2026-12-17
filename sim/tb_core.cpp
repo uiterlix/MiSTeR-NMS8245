@@ -552,6 +552,191 @@ static void test_cart() {
     top->cart2_type = 0;
 }
 
+
+// opcode fetch (M1) read
+static uint8_t rdm1(uint16_t a) {
+    top->cpu_m1_n = 0;
+    uint8_t d = rd12(a);
+    top->cpu_m1_n = 1;
+    return d;
+}
+static void reset_pulse() { top->reset = 1; ticks(10); top->reset = 0; ticks(10); }
+
+// cart_slot T_* codes (OSD order)
+enum { C_ASCII8 = 2, C_DOS2 = 27, C_A8R = 16, C_GEN16 = 17, C_RTYPE = 31, C_CROSSB = 32,
+       C_SLR = 34, C_GM2 = 36, C_HALNOTE = 37, C_SYNTH = 40, C_KBDM = 41, C_DOOLY = 46,
+       C_MSXTRA = 47, C_NEO8 = 48, C_Z90 = 52, C_MULTI = 57, C_HQ2 = 60, C_ARC = 61 };
+
+static uint8_t dooly(uint8_t v, int c) {
+    switch (c) {
+    case 0: return v;
+    case 1: return (v & 0xf8) | (v << 2 & 0x04) | (v >> 1 & 0x03);
+    case 4: return (v & 0xf8) | (v >> 2 & 0x01) | (v << 1 & 0x06);
+    case 2: case 5: case 6:
+        switch (v & 7) {
+        case 1: case 2: case 4: return v & 0xf8;
+        case 3: case 5: case 6:
+            if (c == 2) return (v & 0xf8) | (((v << 2 & 0x04) | (v >> 1 & 0x03)) ^ 0x07);
+            if (c == 5) return v ^ 0x07;
+            return (v & 0xf8) | (((v >> 2 & 0x01) | (v << 1 & 0x06)) ^ 0x07);
+        default: return v;
+        }
+    default: return v | 0x07;
+    }
+}
+static uint8_t hq2(uint8_t i) {
+    return (uint8_t)((((i << 4) & 0x50) | ((i >> 3) & 0x05) | ((i << 1) & 0xa0) | ((i << 2) & 0x08) | ((i >> 6) & 0x02)) ^ 0x4d);
+}
+
+static void test_mappers() {
+    printf("Cartridge: more mapper types (OSD choice)\n");
+    auto img = make_img(0x40000);          // 256 KB
+    out(0xA8, 0x55);
+
+    load_cart(1, img, C_GEN16); out(0xA8, 0x55);
+    check("Generic16: reset 8000 = 16 KB block 1", rd12(0x8001), at(img, 2, 0x8001));
+    check("... 0000 unmapped", rd12(0x0000), 0xFF);
+    wr(0x8123, 5);
+    check("write 8123=5: 8000 = 16 KB block 5", rd12(0xA000), at(img, 11, 0xA000));
+
+    load_cart(1, img, C_A8R); out(0xA8, 0x55);
+    wr(0x6000, 9);
+    check("ASCII8-R: 6000 sets page A000", rd12(0xA000), at(img, 9, 0xA000));
+    check("... 4000 unchanged", rd12(0x4000), at(img, 0, 0x4000));
+
+    load_cart(1, make_img(0x60000), C_RTYPE); out(0xA8, 0x55);
+    {
+        auto r = make_img(0x60000);
+        check("R-Type: reset 4000 = 16 KB block 17h", rd12(0x4000), at(r, 0x2E, 0x4000));
+        wr(0x4000, 0x1F);
+        check("write 1F: 8000 = block 17h (bit 4 masks to 17h)", rd12(0x8000), at(r, 0x2E, 0x8000));
+        wr(0x7FFF, 0x0A);
+        check("write 0A: 8000 = block 0Ah", rd12(0x8000), at(r, 0x14, 0x8000));
+    }
+
+    load_cart(1, make_img(0x10000), C_CROSSB); out(0xA8, 0x55);
+    {
+        auto c = make_img(0x10000);
+        check("Cross Blaim: reset 0000 = block 1", rd12(0x0000), at(c, 2, 0x0000));
+        wr(0x4045, 3);
+        check("write 3: 8000 = block 3", rd12(0x8000), at(c, 6, 0x8000));
+        check("... C000 unmapped", rd12(0xC000), 0xFF);
+    }
+
+    load_cart(1, img, C_SLR);
+    out(0xA8, 0x54);                       // page 0: slot 0 (BIOS)
+    check("Super Lode Runner: reset 8000 = block 0", rd12(0x8000), at(img, 0, 0x8000));
+    check("... 4000 unmapped", rd12(0x4000), 0xFF);
+    wr(0x0000, 6);                         // write to 0000 in slot 0
+    check("write 0000 (slot 0) = 6: 8000 = 16 KB block 6", rd12(0x8000), at(img, 12, 0x8000));
+
+    load_cart(1, img, C_Z90); out(0xA8, 0x55);
+    out(0x77, 0x85);                       // mode 80, page 2*5 = 10
+    check("Zemina 90-in-1: OUT 77h,85h: 4000 = block 8", rd12(0x4000), at(img, 8, 0x4000));
+    check("... 8000 = block 10", rd12(0x8000), at(img, 10, 0x8000));
+    out(0x77, 0xC3);                       // mode C0, page 6
+    check("OUT 77h,C3h: A000 = block 6", rd12(0xA000), at(img, 6, 0xA000));
+
+    load_cart(1, img, C_NEO8); out(0xA8, 0x55);
+    wr(0x5000, 0x23); wr(0x5001, 0x00);    // region 0 (0000-1FFF) = 23h (wraps to 3)
+    check("Neo-8: 5000/5001 set page 0000", rd12(0x0000), at(img, 0x03, 0x0000));
+    wr(0x7800, 0x11);
+    check("7800 sets page A000", rd12(0xA000), at(img, 0x11, 0xA000));
+
+    load_cart(1, make_img(0x8000), C_DOOLY); out(0xA8, 0x55);
+    {
+        auto dv = make_img(0x8000);
+        int bad = 0;
+        for (int c = 0; c < 8; c++) {
+            wr(0x8780, c);
+            for (int k = 0; k < 8; k++) { uint16_t a = 0x4000 + k * 0x0F13; if (rd12(a) != dooly(dv[a - 0x4000], c)) bad++; }
+        }
+        check("Dooly: data conversions 0-7", bad, 0);
+    }
+
+    load_cart(1, make_img(0x20000), C_HQ2); out(0xA8, 0x55);
+    {
+        auto h = make_img(0x20000);
+        check("Holy Quran 2: plain before the first opcode fetch", rd12(0x4010), at(h, 0, 0x4010));
+        check("... the opcode fetch itself plain", rdm1(0x4000), at(h, 0, 0x4000));
+        check("... then decrypted", rd12(0x4010), hq2(at(h, 0, 0x4010)));
+        wr(0x5400, 0x85);                   // region 3 (6000) = block 5
+        check("5400 sets page 6000 (value & 7F)", rd12(0x6001), hq2(at(h, 5, 0x6001)));
+    }
+
+    load_cart(1, img, C_ARC); out(0xA8, 0x55);
+    check("Arc: port 7F reads FF", in(0x7F), 0xFF);
+    out(0x7F, 0x35); out(0x7F, 0x35); out(0x7F, 0x35);
+    check("after three 35h: DA", in(0x7F), 0xDA);
+    check("Arc: 8000 = 16 KB block 1", rd12(0x8000), at(img, 2, 0x8000));
+
+    load_cart(1, make_img(0x8000), C_MSXTRA); out(0xA8, 0x55);
+    check("MSXtra: RAM initial A5", rd12(0x6000), 0xA5);
+    check("... 5A", rd12(0x6801), 0x5A);
+    wr(0x7123, 0x42);
+    check("RAM write, mirrored every 2 KB", rd12(0x6123), 0x42);
+    check("4000 = ROM", rd12(0x4000), make_img(0x8000)[0]);
+
+    {
+        auto mr = make_img(0x80000);       // 8 x 64 KB
+        load_cart(1, mr, C_MULTI); out(0xA8, 0x55);
+        uint8_t v = rd12(0x0000); int g0 = -1;
+        for (int g = 0; g < 8; g++) if (v == at(mr, g * 8, 0)) g0 = g;
+        check_range("MultiRom: a game is selected", g0, 0, 7);
+        reset_pulse(); out(0xA8, 0x55);
+        check("reset selects the next game", rd12(0x4000), at(mr, ((g0 + 1) & 7) * 8 + 2, 0x4000));
+    }
+
+    load_cart(1, make_img(0x8000), C_SYNTH); out(0xA8, 0x55);
+    {
+        int16_t lo, hi;
+        wr(0x4000, 0x00); ticks(50); lo = (int16_t)top->audio;
+        wr(0x4000, 0xFF); ticks(50); hi = (int16_t)top->audio;
+        check_range("Synthesizer: DAC moves the audio", hi - lo, 1000, 30000);
+        wr(0x4010, 0x00); ticks(50);
+        check("... 4010 is no DAC address", (int16_t)top->audio, hi);
+    }
+
+    load_cart(1, make_img(0x8000), C_KBDM); out(0xA8, 0x55);
+    check("Keyboard Master: port 00 reads 00 (VLM5030 not busy)", in(0x00), 0x00);
+
+    {
+        auto gm = make_img(0x20000);
+        load_cart(1, gm, C_GM2); out(0xA8, 0x55);
+        check("Game Master 2: reset 6000 = block 1", rd12(0x6000), at(gm, 1, 0x6000));
+        wr(0x8000, 0x07);
+        check("8000=7: 8000 = block 7", rd12(0x9FFF), at(gm, 7, 0x9FFF));
+        wr(0xA000, 0x30);                  // SRAM upper half at A000-BFFF, writable
+        wr(0xB123, 0x5C);
+        check("SRAM write B123, read at A123 (4 KB mirror)", rd12(0xA123), 0x5C);
+        wr(0x6000, 0x10);                  // SRAM lower half at 6000-7FFF
+        wr(0xB124, 0x6D);                  // now goes to the lower half
+        check("lower half at 7124", rd12(0x7124), 0x6D);
+        wr(0xA000, 0x02);                  // ROM block 2, SRAM read-only
+        check("A000=2: A000 = block 2", rd12(0xA000), at(gm, 2, 0xA000));
+        wr(0xB124, 0x11);
+        check("SRAM not writable: lower half keeps 6D", rd12(0x7124), 0x6D);
+        check("... B124 still ROM", rd12(0xB124), at(gm, 2, 0xB124));
+    }
+
+    {
+        auto hn = make_img(0x100000);
+        load_cart(1, hn, C_HALNOTE); out(0xA8, 0x55);
+        check("Halnote: reset 4000 = block 0", rd12(0x4000), at(hn, 0, 0x4000));
+        wr(0x4FFF, 0x80 | 3);              // page 4000 = block 83h, SRAM on
+        check("4FFF=83h: 4000 = block 3 (128 blocks)", rd12(0x4000), at(hn, 3, 0x4000));
+        wr(0x1234, 0x99);
+        check("SRAM at 0000-3FFF", rd12(0x1234), 0x99);
+        wr(0x77FF, 0x21); wr(0x6FFF, 0x80 | 1);   // sub-mapper on
+        check("sub-mapper: 7000 = 80000 + 21h x 2 KB", rd12(0x7001), hn[0x80000 + 0x21 * 0x800 + 1]);
+        check("... 6000 = block 1", rd12(0x6000), at(hn, 1, 0x6000));
+    }
+
+    load_cart(1, {}, 0);
+    out(0xA8, 0x00);
+    top->cart1_type = 0;
+}
+
 // Main mounts the .sav file right after a cartridge download, the machine
 // still in reset; the top level keeps it in reset while sav_busy
 static void mount_sav(const std::vector<uint8_t>& d, int slot) {
@@ -1255,6 +1440,7 @@ int main(int argc, char** argv) {
 
     test_fdc();
     test_cart();
+    test_mappers();
     test_sram();
 
     printf("SDRAM chip model\n");

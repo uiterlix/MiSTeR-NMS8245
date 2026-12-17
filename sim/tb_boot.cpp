@@ -24,7 +24,8 @@
 // --cas     .CAS image in the cassette player (loaded before reset)
 // --cart1-type, --cart2-type  mapper: 0 auto (default), 1 plain, 2 ASCII8,
 //           3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB, 7 Sound
-//           Cartridge (SCC+, needs no image)
+//           Cartridge (SCC+, needs no image); all codes: the T_* list in
+//           rtl/cart/cart_slot.sv (the OSD order)
 
 #include <cstdio>
 #include <cstdint>

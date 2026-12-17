@@ -107,8 +107,8 @@ module nms8245_core #(
 	input  [20:0] cart_dl_addr,
 	input   [7:0] cart_dl_data,
 	output        cart_dl_wait,
-	input   [3:0] cart1_type,      // see cart_slot force_type
-	input   [3:0] cart2_type,
+	input   [5:0] cart1_type,      // see cart_slot force_type
+	input   [5:0] cart2_type,
 
 	// Cartridge SRAM save file (hps_io block device 0, mounted by Main after
 	// a cartridge load); sd_buff_addr/dout/wr are shared with the disk
@@ -159,6 +159,8 @@ reg mem_wr_d, io_wr_d, io_rd_d, mem_rd_d;
 always @(posedge clk) {mem_wr_d, io_wr_d, io_rd_d, mem_rd_d} <= {mem_wr, io_wr, io_rd, mem_rd};
 
 wire mem_rd_s  = mem_rd & ~mem_rd_d;   // first clock of a memory read
+wire mem_rd_e  = ~mem_rd & mem_rd_d;   // clock after a memory read ended
+wire io_rd_s   = io_rd  & ~io_rd_d;    // first clock of an I/O read
 
 wire mem_wr_s  = mem_wr & ~mem_wr_d;   // first clock of a memory write
 wire io_wr_s   = io_wr  & ~io_wr_d;    // first clock of an I/O write
@@ -441,7 +443,10 @@ wire sel_cart2 = sltsl2;
 wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd, c1_ram_wr, c2_ram_wr, c1_sram, c2_sram;
 wire  [6:0] c1_sblk, c2_sblk;
 wire [20:0] c1_off, c2_off;
-wire  [7:0] c1_scc_q, c2_scc_q;
+wire  [7:0] c1_scc_q, c2_scc_q, c1_qx, c2_qx, c1_io_q, c2_io_q;
+wire        c1_io_oe, c2_io_oe;
+reg   [7:0] cart_q;                                   // SDRAM read data (port A)
+wire        gwr0 = mem_wr_s & (cpu_a == 16'h0000);   // seen by every cartridge
 wire signed [10:0] c1_sound, c2_sound;
 
 cart_slot cart1
@@ -459,6 +464,17 @@ cart_slot cart1
 	.d(cpu_dout),
 	.wr_s(mem_wr_s),
 	.rd_s(mem_rd_s),
+	.rd_e(mem_rd_e),
+	.m1(~cpu_m1_n),
+	.is_wr(~cpu_wr_n),
+	.gwr0(gwr0),
+	.io_wr_s(io_wr_s),
+	.io_rd_s(io_rd_s),
+	.io_rd(io_rd),
+	.io_oe(c1_io_oe),
+	.io_q(c1_io_q),
+	.rom_q(cart_q),
+	.rom_qx(c1_qx),
 	.rom_rd(c1_rom_rd),
 	.ram_wr(c1_ram_wr),
 	.rom_off(c1_off),
@@ -485,6 +501,17 @@ cart_slot cart2
 	.d(cpu_dout),
 	.wr_s(mem_wr_s),
 	.rd_s(mem_rd_s),
+	.rd_e(mem_rd_e),
+	.m1(~cpu_m1_n),
+	.is_wr(~cpu_wr_n),
+	.gwr0(gwr0),
+	.io_wr_s(io_wr_s),
+	.io_rd_s(io_rd_s),
+	.io_rd(io_rd),
+	.io_oe(c2_io_oe),
+	.io_q(c2_io_q),
+	.rom_q(cart_q),
+	.rom_qx(c2_qx),
 	.rom_rd(c2_rom_rd),
 	.ram_wr(c2_ram_wr),
 	.rom_off(c2_off),
@@ -540,7 +567,6 @@ wire       cart_rd = mem_rd_s & ((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_r
 wire       sysrom_rd = mem_rd_s & sel_sysrom;
 wire       a_rd    = cart_rd | sysrom_rd;                 // a CPU read on port A
 wire       cart_wr = mem_wr_s & ((sel_cart1 & c1_ram_wr) | (sel_cart2 & c2_ram_wr));
-reg  [7:0] cart_q;
 
 wire       b_safe = reset | (mem_rd_s & ~a_rd) | (mem_wr_s & ~cart_wr) | sdr_ready;
 reg        b_pend = 0, b_busy = 0, b_wr;
@@ -653,13 +679,16 @@ always @(posedge clk) begin
 		else if(sel_ram)    cpu_din <= ram_rd;
 		else if(sel_cart1 & c1_scc_rd) cpu_din <= c1_scc_q;
 		else if(sel_cart2 & c2_scc_rd) cpu_din <= c2_scc_q;
-		else if((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_rd)) cpu_din <= cart_q;
+		else if(sel_cart1 & c1_rom_rd) cpu_din <= c1_qx;   // as the cartridge drives it
+		else if(sel_cart2 & c2_rom_rd) cpu_din <= c2_qx;
 	end
 	else if(io_rd) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
 		else if(eng_oe)     cpu_din <= eng_q;   // PSG, PPI, printer
 		else if(ga_oe)      cpu_din <= ga_q;    // mapper
 		else if(sel_rtc)    cpu_din <= {4'hF, rtc_q};   // RTC drives D0-D3 only
+		else if(c1_io_oe)   cpu_din <= c1_io_q;           // cartridge I/O ports
+		else if(c2_io_oe)   cpu_din <= c2_io_q;
 	end
 end
 

@@ -19,7 +19,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
-| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below); Konami Sound Cartridge (SCC+) |
+| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | the ROM cartridge types of openMSX (61, see below), with SRAM, SCC and DAC sound; auto-detected or chosen in the OSD; Konami Sound Cartridge (SCC+) |
 | Mouse | `rtl/mouse.sv` | MSX mouse protocol like openMSX, from the MiSTer's USB/PS2 mouse, on port 1 or 2 (OSD) |
 | Cassette | `rtl/cas_player.sv` | .CAS images played like openMSX (see below) |
 | Printer | | not connected (reads BUSY) |
@@ -332,8 +332,40 @@ without its software database:
 Games that openMSX only recognises from its database may need the mapper
 set in the OSD.
 
+**All mapper types.** The OSD lists the ROM cartridge types of openMSX
+(`src/memory/Rom*.cc`), each one built after the openMSX class of the
+same name:
+
+- plain: *Plain* (mirrored, placed by the header), *Normal/Mirrored
+  0000/4000/8000/C000*, *Page 2 (8000)*
+- bank switching: *ASCII 8K/16K*, *ASCII8 reversed*, *Konami*, *Konami SCC*,
+  *Generic 8K/16K*, *MSX-DOS2*, *MSX-Write*, *Padial 8K/16K*, *R-Type*,
+  *Cross Blaim*, *Harry Fox*, *Super Lode Runner* (switches on a write to
+  0000 in any slot), *Super Swangi*, *Namco*, *Wonder Kid*, *Neo-8*,
+  *Neo-16*, *Matra Compilation*, *Holy Quran* and *Holy Quran 2* (the data
+  bus scrambling after the first opcode fetch), *Dooly* (data conversion)
+- multi-game: *Zemina 25/80/90/126-in-1* (90-in-1: port 77h), *Korean
+  128-in-1*, *Al-Alamiah 30-in-1* (ports 00-07h), *RetroHard 31-in-1* (port
+  94h), *MultiRom* (the next game at every reset)
+- with SRAM (saved as .sav): the ASCII8/ASCII16/Koei/Wizardry types below,
+  *ASCII8 32K SRAM*, *Game Master 2* (8 KB), *Halnote* (16 KB, with its
+  2 KB sub-mapper), *RAM File* (16 KB, unlocked by an opcode sequence)
+- with more on the board: *Konami SCC*, *Sound Cart SCC+*, *Majutsushi DAC*
+  and *Synthesizer DAC* (8-bit DAC), *MSXtra* (2 KB RAM), *Arc* (protection
+  at port 7Fh)
+- *Keyboard Master*, *PlayBall*, *Nettou Yakyuu*: the mapping works, but the
+  speech is missing. openMSX plays it from separate sample files (PlayBall,
+  Nettou Yakyuu) or with a VLM5030 emulation (Keyboard Master), so these
+  games run without speech here. Keyboard Master's port 00h reads "not busy".
+
+Not in the list: the types openMSX uses for machine-internal ROMs (Panasonic,
+National, FS-A1FM, Mitsubishi ML-TS2, DRAM), ColecoVision (not MSX), and the
+flash cartridges (MegaFlashROM SCC/SCC+ SD, Manbow 2 family, Repro
+Cartridge, Yamanooto, Konami Ultimate Collection, ROM Hunter Mk2,
+ASCII16X, Matra INK), which need a flash chip with saved contents.
+
 **Battery-backed SRAM.** Mapper types *ASCII8 8K SRAM*, *ASCII8 2K SRAM*,
-*Koei 8K/32K SRAM*, *Wizardry*, *ASCII16 2K SRAM* and *ASCII16 8K SRAM*
+*ASCII8 32K SRAM*, *Koei 8K/32K SRAM*, *Wizardry*, *ASCII16 2K SRAM* and *ASCII16 8K SRAM*
 follow openMSX `RomAscii8_8` and `RomAscii16_2`. They can't be guessed,
 because openMSX finds these games in its database, so set them in the OSD.
 Saving works the usual MiSTer way: loading a cartridge mounts

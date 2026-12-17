@@ -1,22 +1,26 @@
 //============================================================================
-//  Cartridge slot: ROM mappers, the Konami SCC, the Konami Sound Cartridge
+//  Cartridge slot: the board of a ROM cartridge (mapper, SRAM, SCC, DAC)
 //
 //  The ROM image lives in SDRAM (at most 2 MB per slot); this module maps CPU
-//  addresses of its slot to an offset in the image. Mapper behaviour follows
-//  openMSX (RomPlain, RomPageNN, RomAscii8kB, RomAscii16kB, RomKonami,
-//  RomKonamiSCC, RomGeneric8kB): eight 8 KB banks, bank numbers wrap at the
-//  ROM size like Rom8kBBlocks::setRom (Konami: mask 31), bytes past the end
-//  of the image (padding to 8/16 KB) read FF, unmapped banks read FF.
+//  addresses of its slot to an offset in the image. Every mapper follows the
+//  openMSX class of the same name (src/memory/Rom*.cc): eight 8 KB banks,
+//  bank numbers wrap at the ROM size like RomBlocks::setRom (Konami: mask
+//  31), bytes past the end of the image (padding to 8/16 KB) read FF,
+//  unmapped banks read FF.
 //
-//  Type: chosen in the OSD, or guessed while the image is downloaded like
-//  openMSX RomFactory guessRomType (without its software database):
+//  Type: chosen in the OSD (force_type, codes T_* below), or guessed while
+//  the image is downloaded like openMSX RomFactory guessRomType (without its
+//  software database):
 //  - smaller than 64 KB: "AB" header with BASIC text in page 2 and at most
 //    16 KB: page 2 only; otherwise plain, mirrored, at the location
 //    RomPlain::guessLocation derives from the header's routine pointers
 //  - 64 KB without header: plain
 //  - otherwise count "LD (nnnn),A" to mapper registers and take the mapper
 //    with the most hits (ASCII8 one less; ties go to the later of ASCII8,
-//    ASCII16, generic 8 KB, Konami, Konami SCC)
+//    ASCII16, generic 8 KB, Konami, Konami SCC); writes anywhere in the
+//    ASCII8-only register windows mean ASCII8 when nothing else is found
+//  The other types are only known from openMSX's database there, so here
+//  they are chosen in the OSD.
 //
 //  Sound Cartridge (SCC-I / "SCC+", openMSX MSXSCCPlusCart, subtype
 //  "expanded": 128 KB RAM, used by Snatcher and SD Snatcher): chosen in the
@@ -28,17 +32,28 @@
 //  mode take writes; others take bank register and SCC writes. The RAM is
 //  in SDRAM (rom_off, ram_wr) and is not cleared at power-up.
 //
-//  Battery-backed SRAM (openMSX RomAscii8_8, RomAscii16_2; chosen in the
-//  OSD, openMSX finds them in its software database):
-//  - ASCII8 with 8 KB / 2 KB SRAM, Koei 8 KB / 32 KB, Wizardry: a bank
-//    value with the SRAM bit set (Wizardry 80h, the others the number of
-//    8 KB ROM blocks) maps SRAM block value & (blocks - 1) into the page.
-//    It reads in every page; it takes writes in 8000-BFFF (Koei also
-//    4000-5FFF).
-//  - ASCII16 with 2 KB / 8 KB SRAM: bank value 10h maps the SRAM, mirrored,
-//    into the 16 KB page; writes only in 8000-BFFF.
-//  The SRAM is in SDRAM too (sram = 1: rom_off is the SRAM offset); the
-//  top level loads and saves it as a MiSTer .sav file (sram_blocks).
+//  Battery-backed SRAM (sram = 1: rom_off is the SRAM offset; the top level
+//  loads and saves it as a MiSTer .sav file, sram_blocks):
+//  - RomAscii8_8: ASCII8 with 8 KB / 2 KB / 32 KB SRAM, Koei 8 KB / 32 KB,
+//    Wizardry: a bank value with the SRAM bit set (Wizardry 80h, the others
+//    the number of 8 KB ROM blocks) maps SRAM block value & (blocks - 1)
+//    into the page. It reads in every page; it takes writes in 8000-BFFF
+//    (Koei also 4000-5FFF).
+//  - RomAscii16_2: ASCII16 with 2 KB / 8 KB SRAM: bank value 10h maps the
+//    SRAM, mirrored, into the 16 KB page; writes only in 8000-BFFF.
+//  - RomGameMaster2: 8 KB SRAM in 4 KB halves, writes in B000-BFFF
+//  - RomHalnote: 16 KB SRAM at 0000-3FFF
+//  - RomRamFile: 16 KB SRAM at 8000-BFFF, writable after an unlock sequence
+//    of opcodes
+//
+//  Cartridges with more than a mapper: I/O ports (io_*: Zemina 90-in-1 77h,
+//  RetroHard 31-in-1 94h, Al-Alamiah 30-in-1 00-07h, Arc 7Fh, Keyboard
+//  Master 00h/20h), a write to 0000 in any slot (Super Lode Runner), opcode
+//  fetches (m1: Holy Quran 2, RAM File), a data transform (Dooly, Holy Quran
+//  2), 2 KB RAM (MSXtra), an 8-bit DAC (Majutsushi, Konami Synthesizer).
+//  Not emulated: the speech of Keyboard Master (VLM5030), PlayBall and
+//  Nettou Yakyuu (openMSX plays recorded samples from separate files); their
+//  ROM mapping works, the games run silently.
 //============================================================================
 
 module cart_slot
@@ -52,10 +67,7 @@ module cart_slot
 	input             dl_wr,
 	input      [20:0] dl_addr,
 	input       [7:0] dl_data,
-	input       [3:0] force_type,     // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC,
-	                                  // 6 generic 8 KB, 7 Sound Cartridge, 8 ASCII8 8 KB SRAM,
-	                                  // 9 ASCII8 2 KB SRAM, 10 Koei 8 KB, 11 Koei 32 KB, 12 Wizardry,
-	                                  // 13 ASCII16 2 KB SRAM, 14 ASCII16 8 KB SRAM
+	input       [5:0] force_type,     // 0 auto, else a T_* code
 
 	// CPU, slot selected
 	input             sel,
@@ -63,22 +75,48 @@ module cart_slot
 	input       [7:0] d,
 	input             wr_s,           // first clock of a memory write
 	input             rd_s,           // first clock of a memory read
+	input             rd_e,           // clock after a memory read ended
+	input             m1,             // opcode fetch (level, with rd_s)
+	input             is_wr,          // the current memory cycle is a write
+	input             gwr0,           // write to 0000 in any slot (first clock)
+
+	// I/O (all cartridges see every I/O cycle)
+	input             io_wr_s,        // first clock of an I/O write
+	input             io_rd_s,        // first clock of an I/O read
+	input             io_rd,          // I/O read (level)
+	output            io_oe,          // this cartridge drives the data bus
+	output reg  [7:0] io_q,
+
+	// image data read from SDRAM, and as the cartridge drives it
+	input       [7:0] rom_q,
+	output reg  [7:0] rom_qx,
 
 	output            rom_rd,         // the address reads the image (or the Sound Cartridge RAM)
 	output            ram_wr,         // the write goes to the Sound Cartridge RAM or the SRAM at rom_off
 	output     [20:0] rom_off,
 	output            sram,           // rom_rd / ram_wr are for the SRAM (rom_off[14:0])
 	output reg  [6:0] sram_blocks,    // SRAM size in 512-byte blocks (0: none)
-	output            scc_rd,         // the address reads the SCC
+	output            scc_rd,         // the address reads data made on the cartridge (SCC, RAM, status)
 	output      [7:0] scc_q,
 	output signed [10:0] sound,
-	output reg  [3:0] mtype           // T_* below
+	output reg  [5:0] mtype           // T_* below
 );
 
-localparam [3:0] T_NONE = 0, T_PLAIN = 1, T_PAGE2 = 2, T_ASCII8 = 3, T_ASCII16 = 4,
-                 T_KONAMI = 5, T_SCC = 6, T_GEN8 = 7, T_SCCP = 8,
-                 T_A8S8 = 9, T_A8S2 = 10, T_KOEI8 = 11, T_KOEI32 = 12, T_WIZ = 13,
-                 T_A16S2 = 14, T_A16S8 = 15;
+// Types; the codes are the OSD order (0 = auto)
+localparam [5:0]
+	T_PLAIN   = 1,  T_ASCII8  = 2,  T_ASCII16 = 3,  T_KONAMI  = 4,  T_SCC     = 5,
+	T_GEN8    = 6,  T_SCCP    = 7,  T_A8S8    = 8,  T_A8S2    = 9,  T_KOEI8   = 10,
+	T_KOEI32  = 11, T_WIZ     = 12, T_A16S2   = 13, T_A16S8   = 14, T_A8S32   = 15,
+	T_A8R     = 16, T_GEN16   = 17, T_PAGE2   = 18, T_N0000   = 19, T_N4000   = 20,
+	T_N8000   = 21, T_NC000   = 22, T_M0000   = 23, T_M4000   = 24, T_M8000   = 25,
+	T_MC000   = 26, T_DOS2    = 27, T_MSXW    = 28, T_PAD8    = 29, T_PAD16   = 30,
+	T_RTYPE   = 31, T_CROSSB  = 32, T_HFOX    = 33, T_SLR     = 34, T_SWANGI  = 35,
+	T_GM2     = 36, T_HALNOTE = 37, T_RAMFILE = 38, T_MAJU    = 39, T_SYNTH   = 40,
+	T_KBDM    = 41, T_PLAYB   = 42, T_NETTOU  = 43, T_NAMCO   = 44, T_WKID    = 45,
+	T_DOOLY   = 46, T_MSXTRA  = 47, T_NEO8    = 48, T_NEO16   = 49, T_Z25     = 50,
+	T_Z80     = 51, T_Z90     = 52, T_Z126    = 53, T_K128    = 54, T_ALAM    = 55,
+	T_RH31    = 56, T_MULTI   = 57, T_MATRA   = 58, T_HQ      = 59, T_HQ2     = 60,
+	T_ARC     = 61, T_NONE    = 63;
 
 //----------------------------------------------------------------------------
 // Download: size, header bytes, mapper register write counts
@@ -86,6 +124,7 @@ localparam [3:0] T_NONE = 0, T_PLAIN = 1, T_PAGE2 = 2, T_ASCII8 = 3, T_ASCII16 =
 reg [21:0] size = 0;
 reg  [7:0] h0[10];                // bytes 0000-0009
 reg  [7:0] h1[10];                // bytes 4000-4009
+reg  [7:0] r94;                   // byte 0094 (MSX-DOS2: register range)
 reg  [7:0] b8k, b16k;             // bytes at init & 1FFF and init & 3FFF
 reg  [7:0] p1, p2;                // the two bytes before the current one
 reg  [7:0] p3;
@@ -104,11 +143,13 @@ always @(posedge clk) begin
 		size <= 0;
 		n_scc <= 0; n_kon <= 0; n_a8 <= 0; n_a16 <= 0; n_a8w <= 0;
 		for(int i = 0; i < 10; i++) begin h0[i] <= 0; h1[i] <= 0; end
+		r94 <= 0;
 	end
 	else if(dl & dl_wr) begin
 		size <= {1'b0, dl_addr} + 22'd1;
 		if(dl_addr < 21'd10) h0[dl_addr[3:0]] <= dl_data;
 		if(dl_addr >= 21'h4000 && dl_addr < 21'h400A) h1[4'(dl_addr - 21'h4000)] <= dl_data;
+		if(dl_addr == 21'h94) r94 <= dl_data;
 		if(dl_addr[20:13] == 0 && dl_addr[12:0] == init_a[12:0]) b8k  <= dl_data;
 		if(dl_addr[20:14] == 0 && dl_addr[13:0] == init_a[13:0]) b16k <= dl_data;
 		// the triple ending at the previous byte (openMSX: i < size - 3)
@@ -136,7 +177,7 @@ end
 wire        ab0 = h0[0] == 8'h41 && h0[1] == 8'h42;
 wire        ab1 = h1[0] == 8'h41 && h1[1] == 8'h42 && size >= 22'h4010;
 
-reg  [3:0] guess;
+reg  [5:0] guess;
 reg [15:0] g, best;
 reg  [7:0] c9;
 always @* begin
@@ -168,29 +209,26 @@ always @* begin
 end
 
 always @(posedge clk)
-	if(reset) case(force_type)
-		4'd0:  mtype <= guess;
-		4'd7:  mtype <= T_SCCP;
-		4'd1:  mtype <= (size == 0) ? T_NONE : T_PLAIN;
-		4'd2:  mtype <= (size == 0) ? T_NONE : T_ASCII8;
-		4'd3:  mtype <= (size == 0) ? T_NONE : T_ASCII16;
-		4'd4:  mtype <= (size == 0) ? T_NONE : T_KONAMI;
-		4'd5:  mtype <= (size == 0) ? T_NONE : T_SCC;
-		4'd6:  mtype <= (size == 0) ? T_NONE : T_GEN8;
-		default: mtype <= (size == 0) ? T_NONE : 4'(force_type + 4'd1);   // 8-14 -> T_A8S8..T_A16S8
-	endcase
+	if(reset) begin
+		if(force_type == T_SCCP)       mtype <= T_SCCP;     // needs no image
+		else if(size == 0)             mtype <= T_NONE;
+		else if(force_type == 6'd0)    mtype <= guess;
+		else if(force_type > T_ARC)    mtype <= T_NONE;
+		else                           mtype <= force_type;
+	end
 
 always @*
 	case(mtype)
-		T_A8S2, T_A16S2:          sram_blocks = 7'd4;
+		T_A8S2, T_A16S2:              sram_blocks = 7'd4;
 		T_A8S8, T_KOEI8, T_WIZ,
-		T_A16S8:                  sram_blocks = 7'd16;
-		T_KOEI32:                 sram_blocks = 7'd64;
-		default:                  sram_blocks = 7'd0;
+		T_A16S8, T_GM2:               sram_blocks = 7'd16;
+		T_HALNOTE, T_RAMFILE:         sram_blocks = 7'd32;
+		T_KOEI32, T_A8S32:            sram_blocks = 7'd64;
+		default:                      sram_blocks = 7'd0;
 	endcase
 
-wire a8f  = mtype == T_ASCII8 || mtype == T_A8S8 || mtype == T_A8S2 ||
-            mtype == T_KOEI8 || mtype == T_KOEI32 || mtype == T_WIZ;      // ASCII8 family
+wire a8f  = mtype == T_ASCII8 || mtype == T_A8S8 || mtype == T_A8S2 || mtype == T_A8S32 ||
+            mtype == T_KOEI8 || mtype == T_KOEI32 || mtype == T_WIZ;     // ASCII8 family
 wire a16f = mtype == T_ASCII16 || mtype == T_A16S2 || mtype == T_A16S8;  // ASCII16 family
 
 // RomPlain::guessLocation: count routine pointers per page
@@ -231,101 +269,354 @@ reg [7:0] bank[8];
 reg [7:0] bvalid;
 reg       scc_en;
 
-// Rom8kBBlocks::setRom
-function [8:0] map8(input [8:0] blk, input [8:0] nr, input [8:0] msk);
-	reg [8:0] b;
+// RomBlocks::setRom (8 KB): {valid, block}
+function [8:0] map8(input [15:0] blk, input [8:0] nr, input [8:0] msk);
+	reg [15:0] b;
 	begin
-		b = (blk < nr) ? blk : (blk & msk);
-		map8 = (b < nr) ? {1'b1, b[7:0]} : 9'd0;
+		b = (blk < {7'd0, nr}) ? blk : (blk & {7'd0, msk});
+		map8 = (b < {7'd0, nr}) ? {1'b1, b[7:0]} : 9'd0;
 	end
 endfunction
 
-function [8:0] map16(input [7:0] blk, input [7:0] nr);
-	reg [7:0] b;
+// RomBlocks::setRom (16 KB): {valid, first 8 KB block}
+function [8:0] map16(input [15:0] blk, input [7:0] nr);
+	reg [15:0] b;
 	begin
-		b = (blk < nr) ? blk : (blk & (nr - 8'd1));
-		map16 = (b < nr) ? {1'b1, b[6:0], 1'b0} : 9'd0;
+		b = (blk < {8'd0, nr}) ? blk : (blk & {8'd0, nr - 8'd1});
+		map16 = (b < {8'd0, nr}) ? {1'b1, b[6:0], 1'b0} : 9'd0;
 	end
 endfunction
 
-wire [8:0] msk8 = (mtype == T_KONAMI) ? 9'd31 : nr8 - 9'd1;
+wire [8:0] msk8 = (mtype == T_KONAMI || mtype == T_MAJU) ? 9'd31 : nr8 - 9'd1;
+
+// extra registers of some cartridges
+reg  [7:0] matra_off;              // Matra Compilation block offset
+reg  [1:0] arc_cnt;                // Arc protection counter
+reg        alam_lock;              // Al-Alamiah 30-in-1 mapper locked
+reg  [2:0] multi_cnt = 3'd7;       // MultiRom: game, counts resets (power-up: 7 -> 0)
+reg  [2:0] dooly_conv;             // Dooly data conversion
+reg        hq2_dec;                // Holy Quran 2: decrypting (after the first opcode fetch)
+reg  [7:0] rf_shift;               // RAM File: unlock shift register
+reg  [3:0] ny_redir;               // Nettou Yakyuu: page redirected to the sample player
+reg  [7:0] dac;                    // Majutsushi / Synthesizer DAC
+reg [13:0] neo_reg[6];             // Neo-8 / Neo-16 block registers
+reg        gm_sen, gm_wofs;        // Game Master 2: SRAM writable, write offset (4 KB half)
+reg  [7:0] gm_srd, gm_soff;        // Game Master 2: page reads SRAM, its 4 KB half
+reg        hn_sen, hn_suben;       // Halnote: SRAM at 0000-3FFF, sub-mapper at 7000-7FFF
+reg  [7:0] hn_sub[2];              // Halnote: 2 KB sub-banks
+
+reg        reset_d;
+always @(posedge clk) reset_d <= reset;
 
 reg [8:0] m;
 reg [2:0] rp;
-always @(posedge clk) begin
-	if(reset) begin
-		scc_en <= 0;
+reg [15:0] v16;
+reg [7:0] pg8;
+
+// bank setters (RomBlocks::setRom / setUnmapped)
+task automatic set8(input [2:0] p, input [15:0] blk);
+	reg [8:0] mm;
+	begin
+		mm = map8(blk, nr8, msk8);
+		bvalid[p] <= mm[8];
+		bank[p]   <= mm[7:0];
+	end
+endtask
+
+task automatic unm8(input [2:0] p);
+	begin
+		bvalid[p] <= 1'b0;
+		bank[p]   <= 8'hFF;
+	end
+endtask
+
+task automatic set16(input [1:0] p, input [15:0] blk);
+	reg [8:0] mm;
+	begin
+		mm = map16(blk, nr16);
+		{bvalid[{p, 1'b0}], bank[{p, 1'b0}]} <= mm;
+		{bvalid[{p, 1'b1}], bank[{p, 1'b1}]} <= {mm[8], mm[7:1], 1'b1};
+	end
+endtask
+
+task automatic unm16(input [1:0] p);
+	begin
+		unm8({p, 1'b0});
+		unm8({p, 1'b1});
+	end
+endtask
+
+// current block of a page, 255 when unmapped (RomBlocks::blockNr)
+function [7:0] blk_nr(input [2:0] p);
+	blk_nr = bvalid[p] ? bank[p] : 8'hFF;
+endfunction
+
+// reset mapping of the plain types: ROM from 8 KB page 'base', mirrored or not
+task automatic plain(input [2:0] base, input mir);
+	begin
 		for(int p = 0; p < 8; p++) begin
-			m = 0;
-			case(mtype)
-				T_PLAIN: begin
-					rp = 3'(p) - {first16, 1'b0};
-					if(3'(p) >= {first16, 1'b0} && {6'd0, rp} < nr8) m = map8({6'd0, rp}, nr8, msk8);
-					else m = map8({6'd0, rp} & (nr8 - 9'd1), nr8, msk8);
-				end
-				T_PAGE2:   if(p == 4 || p == 5) m = map8(9'(p - 4), nr8, msk8);
-				T_ASCII8, T_A8S8, T_A8S2, T_KOEI8, T_KOEI32, T_WIZ:
-				           if(p >= 2 && p <= 5) m = map8(9'd0, nr8, msk8);
-				T_ASCII16, T_A16S2, T_A16S8:
-				           if(p >= 2 && p <= 5) begin m = map16(8'd0, nr16); m[0] = p[0]; end
-				T_KONAMI:  m = map8((p < 2) ? 9'(p) : (p >= 6) ? 9'(p - 4) : 9'(p - 2), nr8, msk8);
-				T_SCC:     m = map8((p < 2) ? 9'(p + 2) : (p >= 6) ? 9'(p - 6) : 9'(p - 2), nr8, msk8);
-				T_GEN8:    if(p >= 2 && p <= 5) m = map8(9'(p - 2), nr8, msk8);
-				default: ;
-			endcase
-			bvalid[p] <= m[8];
-			bank[p]   <= m[7:0];
+			rp = 3'(p) - base;
+			if(3'(p) >= base && {6'd0, rp} < nr8) set8(3'(p), {13'd0, rp});
+			else if(mir) set8(3'(p), {13'd0, rp} & {7'd0, nr8 - 9'd1});
+			else unm8(3'(p));
 		end
 	end
-	else if(sel & wr_s) case(mtype)
-		T_ASCII8, T_A8S8, T_A8S2, T_KOEI8, T_KOEI32, T_WIZ:
-			if(a[15:13] == 3'd3) begin
-				m = map8({1'b0, d}, nr8, msk8);
-				{bvalid[{1'b0, a[12:11]} + 3'd2], bank[{1'b0, a[12:11]} + 3'd2]} <= m;
-			end
-		T_ASCII16, T_A16S2, T_A16S8:
-			if((a[15:11] == 5'b01100 || a[15:11] == 5'b01110) && !(mtype != T_ASCII16 && d == 8'h10)) begin
-				m = map16(d, nr16);
-				{bvalid[{1'b0, a[12], 1'b0} + 3'd2], bank[{1'b0, a[12], 1'b0} + 3'd2]} <= m;
-				{bvalid[{1'b0, a[12], 1'b0} + 3'd3], bank[{1'b0, a[12], 1'b0} + 3'd3]} <= {m[8], m[7:1], 1'b1};
-			end
-		T_KONAMI:
-			if(a[15:13] >= 3'd3 && a[15:13] <= 3'd5) begin
-				m = map8({1'b0, d}, nr8, msk8);
-				{bvalid[a[15:13]], bank[a[15:13]]} <= m;
-				case(a[15:13])
-					3'd3: {bvalid[1], bank[1]} <= m;
-					3'd4: {bvalid[6], bank[6]} <= m;
-					3'd5: {bvalid[7], bank[7]} <= m;
-					default: ;
-				endcase
-			end
-		T_SCC:
-			if(a >= 16'h5000 && a < 16'hC000 && !(scc_en && a[15:11] == 5'b10011)) begin
-				if(a[15:11] == 5'b10010) scc_en <= (d[5:0] == 6'h3F);
-				if(a[12:11] == 2'b10) begin
-					m = map8({1'b0, d}, nr8, msk8);
-					{bvalid[a[15:13]], bank[a[15:13]]} <= m;
+endtask
+
+wire [2:0] wpg = a[15:13];         // 8 KB page of the address
+
+always @(posedge clk) begin
+	if(reset & ~reset_d) multi_cnt <= multi_cnt + 3'd1;
+	if(reset) begin
+		scc_en <= 0;
+		matra_off <= 8'd2; arc_cnt <= 0; alam_lock <= 0; dooly_conv <= 0; hq2_dec <= 0;
+		rf_shift <= 0; ny_redir <= 0; dac <= 8'h80;
+		gm_sen <= 0; gm_wofs <= 0; gm_srd <= 0; gm_soff <= 0;
+		hn_sen <= 0; hn_suben <= 0; hn_sub[0] <= 0; hn_sub[1] <= 0;
+		for(int i = 0; i < 6; i++) neo_reg[i] <= 0;
+		for(int p = 0; p < 8; p++) unm8(3'(p));
+		case(mtype)
+			T_PLAIN:   plain({first16, 1'b0}, 1'b1);
+			T_N0000:   plain(3'd0, 1'b0);
+			T_N4000:   plain(3'd2, 1'b0);
+			T_N8000:   plain(3'd4, 1'b0);
+			T_NC000:   plain(3'd6, 1'b0);
+			T_M0000:   plain(3'd0, 1'b1);
+			T_M4000:   plain(3'd2, 1'b1);
+			T_M8000:   plain(3'd4, 1'b1);
+			T_MC000:   plain(3'd6, 1'b1);
+			T_PAGE2:   begin set8(3'd4, 16'd0); set8(3'd5, 16'd1); end
+			T_ASCII8, T_A8S8, T_A8S2, T_A8S32, T_KOEI8, T_KOEI32, T_WIZ, T_A8R,
+			T_HQ, T_HQ2, T_NETTOU, T_HALNOTE:
+			           for(int p = 2; p < 6; p++) set8(3'(p), 16'd0);
+			T_ASCII16, T_A16S2, T_A16S8, T_MSXW, T_SWANGI:
+			           begin set16(2'd1, 16'd0); set16(2'd2, 16'd0); end
+			T_KONAMI, T_MAJU:
+			           for(int p = 0; p < 8; p++) set8(3'(p), (p < 2) ? 16'(p) : (p >= 6) ? 16'(p - 4) : 16'(p - 2));
+			T_SCC:     for(int p = 0; p < 8; p++) set8(3'(p), (p < 2) ? 16'(p + 2) : (p >= 6) ? 16'(p - 6) : 16'(p - 2));
+			T_GEN8, T_Z80, T_K128, T_MATRA, T_GM2, T_DOOLY:
+			           for(int p = 2; p < 6; p++) set8(3'(p), 16'(p - 2));
+			T_PAD8:    begin set8(3'd0, 16'd0); set8(3'd1, 16'd0); for(int p = 2; p < 6; p++) set8(3'(p), 16'(p - 2)); end
+			T_GEN16, T_HFOX, T_Z126, T_SYNTH, T_PLAYB, T_ARC:
+			           begin set16(2'd1, 16'd0); set16(2'd2, 16'd1); end
+			T_PAD16, T_WKID:
+			           begin set16(2'd0, 16'd0); set16(2'd1, 16'd0); set16(2'd2, 16'd2); end
+			T_DOS2, T_KBDM:
+			           set16(2'd1, 16'd0);
+			T_SLR:     set16(2'd2, 16'd0);
+			T_RTYPE:   begin set16(2'd1, 16'h17); set16(2'd2, 16'd0); end
+			T_CROSSB:  begin set16(2'd0, 16'd1); set16(2'd1, 16'd0); set16(2'd2, 16'd1); set16(2'd3, 16'd1); end
+			T_NAMCO:   begin set8(3'd2, 16'd0); set8(3'd3, 16'd0); set8(3'd4, 16'd1); set8(3'd5, 16'd1); end
+			T_NEO8:    for(int p = 0; p < 6; p++) set8(3'(p), 16'd0);
+			T_NEO16:   for(int p = 0; p < 3; p++) set16(2'(p), 16'd0);
+			T_Z25:     begin
+			           	set8(3'd0, 16'h3F); set8(3'd1, 16'h3F);
+			           	set8(3'd2, 16'h3F); set8(3'd3, 16'h3E); set8(3'd4, 16'h3D); set8(3'd5, 16'h3C);
+			           	set8(3'd6, 16'h3F); set8(3'd7, 16'h3E);
+			           end
+			T_Z90:     for(int p = 2; p < 6; p++) set8(3'(p), 16'(p[0]));                 // OUT 77h,0
+			T_ALAM, T_RH31:                                                                // OUT x,0
+			           begin
+			           	set16(2'd0, (mtype == T_RH31) ? 16'd1 : 16'd0); set16(2'd1, (mtype == T_RH31) ? 16'd0 : 16'd1);
+			           	set16(2'd2, (mtype == T_RH31) ? 16'd1 : 16'd0); set16(2'd3, (mtype == T_RH31) ? 16'd0 : 16'd1);
+			           end
+			T_MULTI:   for(int p = 0; p < 4; p++) set16(2'(p), {11'd0, multi_cnt + ((reset & ~reset_d) ? 3'd1 : 3'd0), 2'(p)});
+			T_RAMFILE, T_MSXTRA: ;     // fixed mapping, see the reads
+			default: ;
+		endcase
+	end
+	else begin
+		//--------------------------------------------------------------------
+		// memory writes in the slot
+		//--------------------------------------------------------------------
+		if(sel & wr_s) case(mtype)
+			T_ASCII8, T_A8S8, T_A8S2, T_A8S32, T_KOEI8, T_KOEI32, T_WIZ, T_PAD8:
+				if(a[15:13] == 3'd3) set8({1'b0, a[12:11]} + 3'd2, {8'd0, d});
+			T_A8R:
+				if(a[15:13] == 3'd3) set8(3'd5 - {1'b0, a[12:11]}, {8'd0, d});
+			T_NETTOU:
+				if(a[15:13] == 3'd3) begin
+					ny_redir[a[12:11]] <= d[7];
+					if(d[7]) unm8({1'b0, a[12:11]} + 3'd2);
+					else     set8({1'b0, a[12:11]} + 3'd2, {8'd0, d});
+				end
+			T_ASCII16, T_A16S2, T_A16S8, T_PAD16:
+				if((a[15:11] == 5'b01100 || a[15:11] == 5'b01110) && !((mtype == T_A16S2 || mtype == T_A16S8) && d == 8'h10))
+					set16({1'b0, a[12]} + 2'd1, {8'd0, d});
+			T_MSXW:
+				if(a[15:11] == 5'b01100 || a[15:11] == 5'b01110 || a == 16'h6FFF || a == 16'h7FFF)
+					set16({1'b0, a[12]} + 2'd1, {8'd0, d});
+			T_KONAMI, T_MAJU:
+				if(mtype == T_MAJU && a[15:12] == 4'h5) dac <= d;
+				else if(a[15:13] >= 3'd3 && a[15:13] <= 3'd5) begin
+					set8(a[15:13], {8'd0, d});
 					case(a[15:13])
-						3'd2: {bvalid[6], bank[6]} <= m;
-						3'd3: {bvalid[7], bank[7]} <= m;
-						3'd4: {bvalid[0], bank[0]} <= m;
-						3'd5: {bvalid[1], bank[1]} <= m;
+						3'd3: set8(3'd1, {8'd0, d});
+						3'd4: set8(3'd6, {8'd0, d});
+						3'd5: set8(3'd7, {8'd0, d});
 						default: ;
 					endcase
 				end
+			T_SCC:
+				if(a >= 16'h5000 && a < 16'hC000 && !(scc_en && a[15:11] == 5'b10011)) begin
+					if(a[15:11] == 5'b10010) scc_en <= (d[5:0] == 6'h3F);
+					if(a[12:11] == 2'b10) begin
+						set8(a[15:13], {8'd0, d});
+						case(a[15:13])
+							3'd2: set8(3'd6, {8'd0, d});
+							3'd3: set8(3'd7, {8'd0, d});
+							3'd4: set8(3'd0, {8'd0, d});
+							3'd5: set8(3'd1, {8'd0, d});
+							default: ;
+						endcase
+					end
+				end
+			T_GEN8:
+				if(a[15:14] == 2'b01 || a[15:14] == 2'b10) set8(a[15:13], {8'd0, d});
+			T_GEN16:
+				if(a[15:14] == 2'b01 || a[15:14] == 2'b10) set16(a[15:14], {8'd0, d});
+			T_DOS2:
+				if((r94 == 8'h00 && a == 16'h7FF0) || (r94 == 8'h60 && a[15:12] == 4'h6) ||
+				   (r94 == 8'h7F && a == 16'h7FFE))
+					set16(2'd1, {8'd0, d});
+			T_RTYPE:
+				if(a[15:14] == 2'b01) set16(2'd2, {8'd0, d & (d[4] ? 8'h17 : 8'h1F)});
+			T_CROSSB:
+				case(d[1:0])
+					2'd0, 2'd1: begin set16(2'd0, 16'd1); set16(2'd1, 16'd0); set16(2'd2, 16'd1); set16(2'd3, 16'd1); end
+					2'd2:       begin unm16(2'd0); set16(2'd1, 16'd0); set16(2'd2, 16'd2); unm16(2'd3); end
+					default:    begin unm16(2'd0); set16(2'd1, 16'd0); set16(2'd2, 16'd3); unm16(2'd3); end
+				endcase
+			T_HFOX:
+				if(a[15:12] == 4'h6) set16(2'd1, {14'd0, d[0], 1'b0});
+				else if(a[15:12] == 4'h7) set16(2'd2, {14'd0, d[0], 1'b1});
+			T_SWANGI:
+				if(a == 16'h8000) set16(2'd2, {9'd0, d[7:1]});
+			T_WKID:
+				if(a[15:14] == 2'b10) set16(2'd2, {8'd0, d});
+			T_SYNTH:
+				if((a & 16'hC010) == 16'h4000) dac <= d;
+			T_NEO8:
+				if(a[13:11] >= 3'd2) begin
+					v16 = {2'b00, neo_reg[a[13:11] - 3'd2]};
+					if(!a[0]) v16[7:0] = d; else v16[13:8] = d[5:0];
+					neo_reg[a[13:11] - 3'd2] <= v16[13:0];
+					set8(a[13:11] - 3'd2, v16);
+				end
+			T_NEO16:
+				if(a[13:11] >= 3'd2 && !a[11]) begin
+					v16 = {2'b00, neo_reg[a[13:12] - 2'd1]};
+					if(!a[0]) v16[7:0] = d; else v16[13:8] = d[5:0];
+					neo_reg[a[13:12] - 2'd1] <= v16[13:0];
+					set16(a[13:12] - 2'd1, v16);
+				end
+			T_Z25:
+				if(a == 16'h0000) begin
+					set8(3'd0, 16'h3F); set8(3'd1, 16'h3F);
+					set8(3'd2, {8'd0, d});            set8(3'd3, {8'd0, d} - 16'd1);
+					set8(3'd4, {8'd0, d} - 16'd2);    set8(3'd5, {8'd0, d} - 16'd3);
+					set8(3'd6, {8'd0, d});            set8(3'd7, {8'd0, d} - 16'd1);
+				end
+			T_Z80:
+				if(a[15:2] == 14'h1000) set8(3'd2 + {1'b0, a[1:0]}, {8'd0, d});
+			T_Z126:
+				if(a == 16'h4000) set16(2'd1, {8'd0, d});
+				else if(a == 16'h4001) set16(2'd2, {8'd0, d});
+			T_K128:
+				if(a == 16'h6000) for(int p = 2; p < 6; p++) set8(3'(p), {8'd0, d ^ 8'(p - 2)});
+			T_MATRA:
+				if(a == 16'hBA00) begin
+					matra_off <= d;
+					if(d >= 8'd2) for(int p = 2; p < 6; p++) set8(3'(p), {8'd0, blk_nr(3'(p))} + {8'd0, d} - 16'd2);
+				end
+				else if(matra_off >= 8'd2 && (a == 16'h5000 || a == 16'h6000 || a == 16'h8000 || a == 16'hA000))
+					set8(wpg, {8'd0, d} + {8'd0, matra_off} - 16'd2);
+			T_HQ:
+				if(a[15:12] == 4'h5) set8({1'b0, a[11:10]} + 3'd2, {8'd0, d});
+			T_HQ2:
+				if(a[15:12] == 4'h5) set8({1'b0, a[11:10]} + 3'd2, {9'd0, d[6:0]});
+			T_DOOLY:
+				if(a[15:12] == 4'h8) dooly_conv <= d[2:0];
+			T_GM2:
+				if(a >= 16'h6000 && a < 16'hB000 && !a[12]) begin
+					// a[15:13] = 3, 4 or 5 (6000, 8000, A000)
+					if(wpg == 3'd5) gm_sen <= d[4];
+					gm_srd[wpg] <= d[4];
+					if(d[4]) begin
+						gm_soff[wpg] <= d[5];
+						gm_wofs      <= d[5];
+					end
+					else set8(wpg, {12'd0, d[3:0]});
+				end
+			T_HALNOTE:
+				if(a[15:14] == 2'b01 || a[15:14] == 2'b10) begin
+					if(a == 16'h77FF) hn_sub[0] <= d;
+					else if(a == 16'h7FFF) hn_sub[1] <= d;
+					else if(a[12:0] == 13'h0FFF) begin
+						set8(wpg, {8'd0, d});
+						if(wpg == 3'd2) hn_sen   <= d[7];
+						if(wpg == 3'd3) hn_suben <= d[7];
+					end
+				end
+			default: ;
+		endcase
+
+		// Super Lode Runner: a write to 0000 in any slot
+		if(mtype == T_SLR && gwr0) set16(2'd2, {8'd0, d});
+
+		//--------------------------------------------------------------------
+		// I/O writes (and reads that act as writes)
+		//--------------------------------------------------------------------
+		if(io_wr_s && mtype == T_Z90 && a[7:0] == 8'h77) begin
+			pg8 = {d[5:0], 1'b0};
+			case(d[7:6])
+				2'b00, 2'b01: begin set8(3'd2, {8'd0, pg8}); set8(3'd3, {8'd0, pg8} + 16'd1); set8(3'd4, {8'd0, pg8}); set8(3'd5, {8'd0, pg8} + 16'd1); end
+				2'b10:        begin set8(3'd2, {8'd0, pg8 & 8'hFD}); set8(3'd3, {8'd0, pg8 & 8'hFD} + 16'd1);
+				                    set8(3'd4, {8'd0, pg8 | 8'h02}); set8(3'd5, {8'd0, pg8 | 8'h02} + 16'd1); end
+				default:      begin set8(3'd2, {8'd0, pg8}); set8(3'd3, {8'd0, pg8} + 16'd1); set8(3'd4, {8'd0, pg8} + 16'd1); set8(3'd5, {8'd0, pg8}); end
+			endcase
+		end
+		if(io_wr_s && mtype == T_RH31 && a[7:0] == 8'h94) begin
+			pg8 = {2'b00, d[4:0], 1'b0};
+			set16(2'd0, {8'd0, pg8} + 16'd1); set16(2'd1, {8'd0, pg8});
+			set16(2'd2, {8'd0, pg8} + 16'd1); set16(2'd3, {8'd0, pg8});
+		end
+		if((io_wr_s || io_rd_s) && mtype == T_ALAM && a[7:3] == 5'd0) begin
+			// a read writes FF (the cartridge does not look at WR)
+			v16 = {8'd0, io_wr_s ? d : 8'hFF};
+			if(!alam_lock) begin
+				pg8 = {2'b00, v16[4:0], 1'b0};
+				set16(2'd0, {8'd0, pg8}); set16(2'd1, {8'd0, pg8} + 16'd1);
+				set16(2'd2, {8'd0, pg8}); set16(2'd3, {8'd0, pg8} + 16'd1);
 			end
-		T_GEN8:
-			if(a[15:14] == 2'b01 || a[15:14] == 2'b10) begin
-				m = map8({1'b0, d}, nr8, msk8);
-				{bvalid[a[15:13]], bank[a[15:13]]} <= m;
-			end
-		default: ;
-	endcase
+			if(v16[5]) alam_lock <= 1;
+		end
+		if(io_wr_s && mtype == T_ARC && a[7:0] == 8'h7F && d == 8'h35) arc_cnt <= arc_cnt + 2'd1;
+	end
 end
 
 //----------------------------------------------------------------------------
-// SRAM (RomAscii8_8, RomAscii16_2)
+// Opcode fetches (Holy Quran 2, RAM File): latched at the start of the read,
+// acted on at its end with the data the cartridge gave
+//----------------------------------------------------------------------------
+reg rd_m1, rd_lo;
+always @(posedge clk) begin
+	if(sel & rd_s) begin
+		rd_m1 <= m1;
+		rd_lo <= a[15:14] == 2'b01;      // 4000-7FFF
+	end
+	if(reset) begin
+		rd_m1 <= 0;
+	end
+	else if(rd_e & rd_m1) begin
+		rd_m1 <= 0;
+		if(mtype == T_HQ2) hq2_dec <= 1;
+		if(mtype == T_RAMFILE && rd_lo) rf_shift <= {rf_shift[6:0], (rom_q & 8'h44) == 8'h44};
+	end
+end
+
+//----------------------------------------------------------------------------
+// SRAM (RomAscii8_8, RomAscii16_2, RomGameMaster2, RomHalnote, RomRamFile)
 //----------------------------------------------------------------------------
 reg  [7:0] s_rd;                   // 8 KB pages that read the SRAM
 reg  [1:0] s_blk[8];               // ASCII8: SRAM block per page
@@ -333,7 +624,7 @@ wire       s8     = a8f && mtype != T_ASCII8;
 wire       s16    = a16f && mtype != T_ASCII16;
 wire [7:0] s_en   = (mtype == T_WIZ) ? 8'h80 : nr8[7:0];                // the SRAM bit
 wire [7:0] s_wpg  = (mtype == T_KOEI8 || mtype == T_KOEI32) ? 8'h34 : 8'h30;   // pages that take writes
-wire [1:0] s_msk  = (mtype == T_KOEI32) ? 2'd3 : 2'd0;
+wire [1:0] s_msk  = (mtype == T_KOEI32 || mtype == T_A8S32) ? 2'd3 : 2'd0;
 wire [2:0] pg     = a[15:13];
 
 always @(posedge clk) begin
@@ -352,10 +643,29 @@ always @(posedge clk) begin
 end
 
 wire [14:0] s_mask = (sram_blocks == 7'd4) ? 15'h07FF : (sram_blocks == 7'd16) ? 15'h1FFF : 15'h7FFF;
-wire        s_hit  = (s8 | s16) && s_rd[pg];
-wire [14:0] s_off  = s16 ? (a[14:0] & s_mask) : ({s_blk[pg], a[12:0]} & {2'b11, s_mask[12:0]});
-wire        s_wr   = s_hit && !(s8 && a[15:13] == 3'd3) &&
+
+// Game Master 2: the 4 KB half of the page; writes only in B000-BFFF
+wire        gm_hit = mtype == T_GM2 && gm_srd[pg];
+wire        gm_w   = gm_sen && a[15:12] == 4'hB;
+// Halnote: 16 KB at 0000-3FFF while enabled
+wire        hn_hit = mtype == T_HALNOTE && hn_sen && a[15:14] == 2'b00;
+// RAM File: 16 KB at 8000-BFFF, writable after the unlock sequence
+wire        rf_hit = mtype == T_RAMFILE && a[15:14] == 2'b10;
+wire        rf_w   = (rf_shift & 8'h31) == 8'h11;
+
+wire        s_hit  = ((s8 | s16) && s_rd[pg]) || gm_hit || hn_hit || rf_hit;
+wire [14:0] s_off  = gm_hit  ? {2'b00, (is_wr ? gm_wofs : gm_soff[pg]), a[11:0]} :
+                     (hn_hit | rf_hit) ? {1'b0, a[13:0]} :
+                     s16     ? (a[14:0] & s_mask) :
+                               ({s_blk[pg], a[12:0]} & {2'b11, s_mask[12:0]});
+wire        s_wr   = gm_hit  ? gm_w :
+                     hn_hit  ? 1'b1 :
+                     rf_hit  ? rf_w :
+                     s_hit && !(s8 && a[15:13] == 3'd3) &&
                      (s16 ? (a[15:14] == 2'b10) : s_wpg[pg]);
+// Game Master 2 writes B000-BFFF while the SRAM is writable, even when the
+// page shows ROM
+wire        gm_wo  = mtype == T_GM2 && gm_w && !gm_hit && is_wr;
 
 //----------------------------------------------------------------------------
 // Sound Cartridge: bank registers, mode register
@@ -381,20 +691,93 @@ always @(posedge clk) begin
 end
 
 //----------------------------------------------------------------------------
+// MSXtra: 2 KB RAM at 6000-7FFF (mirrored), initial content A5 5A
+//----------------------------------------------------------------------------
+reg  [7:0] xt_ram[2048];
+reg  [7:0] xt_q;
+initial for(int i = 0; i < 2048; i++) xt_ram[i] = i[0] ? 8'h5A : 8'hA5;
+wire       xt_ram_sel = mtype == T_MSXTRA && a[15:13] == 3'd3;
+always @(posedge clk) begin
+	if(sel & wr_s & xt_ram_sel) xt_ram[a[10:0]] <= d;
+	xt_q <= xt_ram[a[10:0]];
+end
+
+//----------------------------------------------------------------------------
 // Reads
 //----------------------------------------------------------------------------
 wire sccp   = (mtype == T_SCCP);
 wire in_scc = sccp ? (sp_scc | sp_sccp) :
               (mtype == T_SCC) && scc_en && a[15:11] == 5'b10011;   // 9800-9FFF
+wire pb_st  = mtype == T_PLAYB && a == 16'hBFFF;                    // PlayBall: sample player idle
 
-assign sram    = s_hit;
-assign rom_off = sccp  ? {4'd0, sp_bank[sp_reg][3:0], a[12:0]} :
-                 s_hit ? {6'd0, s_off} : {bank[a[15:13]], a[12:0]};
+// fixed ROM windows: RAM File and MSXtra 8 KB at 4000-7FFF / 4000-5FFF,
+// Halnote sub-mapper 2 KB banks at 7000-7FFF
+wire fix_rf = mtype == T_RAMFILE && a[15:14] == 2'b01;
+wire fix_xt = mtype == T_MSXTRA  && a[15:13] == 3'd2;
+wire hn_sub_sel = mtype == T_HALNOTE && hn_suben && a[15:12] == 4'h7;
+wire [20:0] hn_sub_off = 21'h80000 + {2'b00, hn_sub[a[11]], 11'd0} + {10'd0, a[10:0]};
+wire fixed  = fix_rf | fix_xt | hn_sub_sel;
+wire [20:0] fix_off = hn_sub_sel ? hn_sub_off : {8'd0, a[12:0]};
+
+assign sram    = s_hit | gm_wo;
+assign rom_off = sccp           ? {4'd0, sp_bank[sp_reg][3:0], a[12:0]} :
+                 (s_hit | gm_wo) ? {6'd0, gm_wo ? {2'b00, gm_wofs, a[11:0]} : s_off} :
+                 fixed          ? fix_off :
+                                  {bank[a[15:13]], a[12:0]};
 assign rom_rd  = sccp  ? (sel && !in_scc && sp_in) :
                  s_hit ? sel :
-                 sel && !in_scc && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
-assign ram_wr  = sccp ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) : (sel && s_wr);
-assign scc_rd  = sel && in_scc;
+                 fixed ? sel && ({1'b0, rom_off} < size) :
+                 sel && !in_scc && !xt_ram_sel && !pb_st && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
+assign ram_wr  = sccp ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) : (sel && (s_wr || gm_wo));
+
+wire [7:0] scc_out;
+assign scc_rd  = sel && (in_scc || xt_ram_sel || pb_st);
+assign scc_q   = xt_ram_sel ? xt_q : pb_st ? 8'hFF : scc_out;
+
+// data transforms of the image (Dooly, Holy Quran 2)
+function [7:0] hq2_lut(input [7:0] i);
+	hq2_lut = (((i << 4) & 8'h50) | ((i >> 3) & 8'h05) | ((i << 1) & 8'hA0) |
+	           ((i << 2) & 8'h08) | ((i >> 6) & 8'h02)) ^ 8'h4D;
+endfunction
+
+always @* begin
+	rom_qx = rom_q;
+	if(mtype == T_HQ2 && hq2_dec) rom_qx = hq2_lut(rom_q);
+	if(mtype == T_DOOLY)
+		case(dooly_conv)
+			3'd0: rom_qx = rom_q;
+			3'd1: rom_qx = (rom_q & 8'hF8) | ((rom_q << 2) & 8'h04) | ((rom_q >> 1) & 8'h03);
+			3'd4: rom_qx = (rom_q & 8'hF8) | ((rom_q >> 2) & 8'h01) | ((rom_q << 1) & 8'h06);
+			3'd2, 3'd5, 3'd6:
+				case(rom_q[2:0])
+					3'd1, 3'd2, 3'd4: rom_qx = rom_q & 8'hF8;
+					3'd3, 3'd5, 3'd6:
+						case(dooly_conv)
+							3'd2:    rom_qx = (rom_q & 8'hF8) | ((((rom_q << 2) & 8'h04) | ((rom_q >> 1) & 8'h03)) ^ 8'h07);
+							3'd5:    rom_qx = rom_q ^ 8'h07;
+							default: rom_qx = (rom_q & 8'hF8) | ((((rom_q >> 2) & 8'h01) | ((rom_q << 1) & 8'h06)) ^ 8'h07);
+						endcase
+					default: rom_qx = rom_q;
+				endcase
+			default: rom_qx = rom_q | 8'h07;
+		endcase
+end
+
+//----------------------------------------------------------------------------
+// I/O reads
+//----------------------------------------------------------------------------
+wire io_arc  = mtype == T_ARC  && a[7:0] == 8'h7F;
+wire io_kbdm = mtype == T_KBDM && (a[7:0] == 8'h00 || a[7:0] == 8'h20);
+assign io_oe = io_rd && (io_arc || io_kbdm);
+always @*
+	if(io_arc)                io_q = (arc_cnt == 2'd3) ? 8'hDA : 8'hFF;
+	else if(a[7:0] == 8'h00)  io_q = 8'h00;       // VLM5030 not busy (no speech)
+	else                      io_q = 8'hFF;
+
+//----------------------------------------------------------------------------
+// Sound: SCC, DAC
+//----------------------------------------------------------------------------
+wire signed [10:0] scc_sound;
 
 scc scc
 (
@@ -406,8 +789,13 @@ scc scc
 	.rd(sel & rd_s & in_scc),
 	.addr(a[7:0]),
 	.din(d),
-	.dout(scc_q),
-	.sound(sound)
+	.dout(scc_out),
+	.sound(scc_sound)
 );
+
+// 8-bit unsigned DAC (openMSX DACSound8U), at about the level of a PSG channel
+wire has_dac = mtype == T_MAJU || mtype == T_SYNTH;
+wire signed [10:0] dac_sound = has_dac ? {{2{~dac[7]}}, dac[6:0], 2'b00} : 11'sd0;
+assign sound = scc_sound + dac_sound;
 
 endmodule
