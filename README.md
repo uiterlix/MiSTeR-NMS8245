@@ -280,7 +280,10 @@ registers, the mode register at BFFE/BFFF, SCC mode at 9800 and SCC+ mode
 `tools/mksccptest.py` builds a test cartridge for slot 1 that exercises it in
 slot 2 (RAM banking, every register in both modes, deformation with rotation
 reads at exact times, write protection) and logs every value read; with an
-"expanded" Sound Cartridge extension in openMSX, all 542 values match:
+"expanded" Sound Cartridge extension in openMSX, all 542 values match.
+`--real` builds the SCC part for a Konami SCC game cartridge in slot 2
+(Real mode map; a dummy 128 KB ROM, type Konami SCC, on both sides): all
+266 values match.
 
     python3 tools/mksccptest.py sccptest.rom
     IOLOG=omsx.log openmsx -machine Philips_NMS_8245 -cart sccptest.rom -ext <expanded SCC+> -script tools/openmsx_iolog.tcl
