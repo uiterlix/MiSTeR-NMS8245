@@ -21,6 +21,8 @@ module sim_system
 
 	input  [10:0] ps2_key,
 	input  [64:0] rtc,
+	input  [24:0] ps2_mouse,
+	input   [1:0] mouse_port,
 
 	input         img_mounted,
 	input         img_readonly,
@@ -176,6 +178,8 @@ nms8245_core core
 	.joy2_n(6'h3F),
 	.cas_in(1'b0),
 	.rtc(rtc),
+	.ps2_mouse(ps2_mouse),
+	.mouse_port(mouse_port),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),

@@ -611,6 +611,51 @@ int main(int argc, char** argv) {
     out(0xAB, 0x0F);                       // set bit 7 of port C (key click)
     check("PPI bit set/reset", in(0xAA), 0xD2);
 
+    printf("Mouse on port 1\n");
+    {
+        top->mouse_port = 1;
+        auto psg_w = [](int r, int v) { out(0xA0, r); out(0xA1, v); };
+        auto port_a = []() { out(0xA0, 14); return in(0xA2) & 0x3F; };
+        static int tg = 0;
+        auto move = [](int dx, int dy, int btn) {
+            tg ^= 1;
+            top->ps2_mouse = (tg << 24) | ((dy & 0xFF) << 16) | ((dx & 0xFF) << 8)
+                           | (((dy >> 8) & 1) << 5) | (((dx >> 8) & 1) << 4) | btn;
+            ticks(4);
+        };
+        move(5, 3, 0); move(0, 0, 0);          // 5 right, 3 up
+        psg_w(15, 0x00);                       // strobe low first
+        ticks(21477 * 2);                      // > 1.5 ms: sequence restarts
+        int n[4];
+        psg_w(15, 0x10); n[0] = port_a();      // latch, X high
+        psg_w(15, 0x00); n[1] = port_a();      // X low
+        psg_w(15, 0x10); n[2] = port_a();      // Y high
+        psg_w(15, 0x00); n[3] = port_a();      // Y low
+        check("X = -5 (right is negative): high nibble", n[0] & 0x0F, 0x0F);
+        check("... low nibble", n[1] & 0x0F, 0x0B);
+        check("Y = +3 (up is positive)", ((n[2] & 0x0F) << 4) | (n[3] & 0x0F), 0x03);
+        check("buttons released", n[0] & 0x30, 0x30);
+        psg_w(15, 0x10); int z0 = port_a();    // second sequence: zeros
+        psg_w(15, 0x00); int z1 = port_a();
+        check("second sequence reads 0", ((z0 & 0x0F) << 4) | (z1 & 0x0F), 0);
+        move(-200, 0, 1);                      // 200 left, left button
+        ticks(21477 * 2);
+        psg_w(15, 0x10); n[0] = port_a();
+        psg_w(15, 0x00); n[1] = port_a();
+        check("200 left is clamped to +127", ((n[0] & 0x0F) << 4) | (n[1] & 0x0F), 0x7F);
+        check("left button = trigger A low", n[0] & 0x30, 0x20);
+        psg_w(15, 0x10); psg_w(15, 0x00);
+        ticks(21477 * 2);
+        psg_w(15, 0x10); n[0] = port_a();
+        psg_w(15, 0x00); n[1] = port_a();
+        check("the remaining 73 comes next", ((n[0] & 0x0F) << 4) | (n[1] & 0x0F), 73);
+        top->mouse_port = 0;
+        top->joy1_n = 0x3F;
+        psg_w(15, 0x00);
+        check("mouse off: joystick port idle", port_a(), 0x3F);
+        move(0, 0, 0);
+    }
+
     printf("RTC\n");
     // MiSTer clock: Wed 16 Dec 2026, 23:59:58
     top->rtc[0] = 0x16235958; top->rtc[1] = 0x00032612; top->rtc[2] = 1;

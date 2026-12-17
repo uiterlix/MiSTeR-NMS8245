@@ -207,6 +207,7 @@ localparam CONF_STR = {
 	"O23,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%;",
 	"-;",
 	"OD,Joysticks Swap,No,Yes;",
+	"OBC,Mouse,Off,Port 1,Port 2;",
 	"-;",
 	"R0,Reset;",
 	"J,Fire 1,Fire 2;",
@@ -237,6 +238,7 @@ wire [21:0] gamma_bus;
 wire [10:0] ps2_key;
 wire [15:0] joy_A, joy_B;
 wire [64:0] rtc;
+wire [24:0] ps2_mouse;
 
 wire        img_mounted;
 wire        img_readonly;
@@ -270,6 +272,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.joystick_0(joy_A),
 	.joystick_1(joy_B),
 	.RTC(rtc),
+	.ps2_mouse(ps2_mouse),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
@@ -380,6 +383,8 @@ nms8245_core core
 	.joy2_n(joy2_n),
 	.cas_in(1'b0),
 	.rtc(rtc),
+	.ps2_mouse(ps2_mouse),
+	.mouse_port(status[12:11]),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),

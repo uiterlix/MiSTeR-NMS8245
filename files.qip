@@ -7,6 +7,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/scc.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/cart_slot.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cas_player.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mouse.sv
 set_global_assignment -name SEARCH_PATH rtl/vdp
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/vdp_spr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/vdp_cmd.sv

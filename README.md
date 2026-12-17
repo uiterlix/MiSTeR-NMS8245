@@ -19,6 +19,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
 | Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below) |
+| Mouse | `rtl/mouse.sv` | MSX mouse protocol like openMSX, from the MiSTer's USB/PS2 mouse, on port 1 or 2 (OSD) |
 | Cassette | `rtl/cas_player.sv` | .CAS images played like openMSX (see below) |
 | Printer | | not connected (reads BUSY) |
 

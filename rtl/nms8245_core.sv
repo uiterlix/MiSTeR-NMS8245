@@ -55,6 +55,8 @@ module nms8245_core
 	input  [10:0] ps2_key,        // MiSTer hps_io ps2_key format
 	input   [5:0] joy1_n,         // active low: trigB trigA right left down up
 	input   [5:0] joy2_n,
+	input  [24:0] ps2_mouse,      // MiSTer hps_io ps2_mouse
+	input   [1:0] mouse_port,     // 0 none, 1 port 1, 2 port 2 (instead of that joystick)
 	input         cas_in,
 	input  [64:0] rtc,            // hps_io RTC (sets the clock at power-up)
 
@@ -319,7 +321,21 @@ wire       psg_read  = io_rd & sel_psg & (port[1:0] == 2'd2);
 always @(posedge clk) if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= cpu_dout[3:0];
 
 // Port A: joystick (selected by port B bit 6), keyboard layout, cassette in
-wire [5:0] joy_sel = psg_iob[6] ? joy2_n : joy1_n;
+// MSX mouse on joystick port 1 or 2 (strobe on pin 8 = port B bit 4 / 5)
+wire [5:0] mouse_n;
+mouse mouse
+(
+	.clk(clk),
+	.reset(reset),
+	.ps2_mouse(ps2_mouse),
+	.pb_wr(psg_write && psg_addr == 4'd15 && mouse_port != 2'd0),
+	.strobe(mouse_port == 2'd2 ? cpu_dout[5] : cpu_dout[4]),
+	.port_n(mouse_n)
+);
+
+wire [5:0] port1_n = (mouse_port == 2'd1) ? mouse_n : joy1_n;
+wire [5:0] port2_n = (mouse_port == 2'd2) ? mouse_n : joy2_n;
+wire [5:0] joy_sel = psg_iob[6] ? port2_n : port1_n;
 // TODO: bit 6 (keyboard type / CSAR) value for the European 8245 to be verified
 wire [7:0] psg_ioa = {cas_bit, 1'b1, joy_sel};     // cassette input: the .CAS player
 
