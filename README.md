@@ -405,9 +405,10 @@ accepted right after `LD A,I` or `LD A,R` leaves P/V at 0 instead of IFF2
    openMSX screenshots, raster effects and split screens included (see
    above).
 4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
-5. **RTC.** Time keeping and initialisation from the MiSTer clock done
-   (files get the right date). Next: saving the battery-backed memory
-   (blocks 2 and 3: screen settings, password, prompt).
+5. **RTC.** Done: the time is set from the MiSTer clock at power-up and
+   kept by the RP5C01 (files get the right date). Its battery-backed memory
+   (blocks 2 and 3: screen settings, password, prompt) is not saved by
+   choice: it starts blank at power-up and the BIOS uses its defaults.
 6. **Cartridges and cassette** done (common mappers, SCC, Sound Cartridge
    SCC+, SRAM mappers with .sav files, .CAS). Next: saving to tape,
    printer.
