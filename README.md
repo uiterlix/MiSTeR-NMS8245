@@ -11,7 +11,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 |---|---|---|
 | Z80 @ 3.58 MHz + M1 wait | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
 | S-3527 MSX-ENGINE: PPI, slots, mapper | `rtl/nms8245_core.sv` | done |
-| S-3527 PSG (YM2149) | `rtl/sound/ym2149.sv` | done (port directions ignored on read, like the S-3527) |
+| S-3527 PSG (YM2149) | `rtl/sound/psg.sv` | done, after openMSX: the same output as openMSX step for step (see below); port directions ignored, like the S-3527 |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
 | 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern (`rtl/ram_init.mif`) |
 | V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
@@ -102,7 +102,7 @@ rtl/keyboard.sv       PS/2 to MSX keyboard matrix
 rtl/rp5c01.sv         real time clock
 rtl/fdc/philips_fdc.sv WD2793, Philips register glue, drive mechanics
 rtl/fdc/fdd_image.sv  track buffer, .dsk image on the SD card
-rtl/sound/ym2149.sv   PSG
+rtl/sound/psg.sv      PSG (after openMSX AY8910.cc)
 rtl/cpu/              T80 Z80 core
 sim/                  Verilator unit test, boot simulation, A-Z80 (sim only)
 frames/               boot simulation output (git-ignored)
@@ -186,6 +186,45 @@ openMSX 18: the test waits 40 frames by polling S#0, and in the core one of
 three of those reads falls in the window that loses F, as openMSX 22 models
 from measurements; openMSX 18 has no such window.)
 
+### PSG test
+
+`rtl/sound/psg.sv` follows openMSX `AY8910.cc` in YM2149 mode: tone, noise
+and envelope counters step at the PSG clock / 8 (223.7 kHz), count up to the
+period (0 counts as 1) and keep their count, clamped, when the period
+changes; the noise is a 17-bit LFSR at half the tone rate; the envelope has
+32 levels, its period counter keeps running on a shape write (openMSX 22,
+measured on an NMS 8280); levels are 1.5 dB apart (12-bit linear output);
+all register bits read back.
+
+`tools/mkpsgtest.py` builds a cartridge that plays tones, a fast period
+sweep, period 0, noise at several periods, every volume level, all 16
+envelope shapes, envelope period 0, a slow envelope, shape rewrites faster
+than the envelope period, an envelope period change, and period writes that
+clamp the running counters, drifting by one T-state each so that some land
+in the same clock as a generator step. openMSX records the
+three channels at the generator rate; the simulation writes the channel
+levels at each step and the register writes:
+
+    python3 tools/mkpsgtest.py psgtest.rom
+    SHOTDIR=rec openmsx -machine Philips_NMS_8245 -cart psgtest.rom -script tools/openmsx_psg.tcl
+    sim/obj_boot_t80/Vsim_system --rom ... --cart1 psgtest.rom --frames 320 --psg psg.bin
+    python3 tools/cmp_psgtest.py psg.bin rec/psg
+
+`cmp_psgtest.py` drives a reference model, written after `AY8910.cc`, with the
+simulation's register writes. The core gives the same level as the model
+(openMSX 22 rules) at every one of the 1,286,650 steps from reset to the
+end of the test, and the model with the openMSX 18 envelope rules (counter
+restarted by a shape write, period 0 twice as fast) gives the same level as
+openMSX 18.0 at every one of the 83,116 recorded samples. Two phases depend
+on how long the machine takes to boot and are searched first: the noise
+LFSR's (it runs from power-on) and the offset of openMSX's sample grid from
+the core's step clock (here 13 to 18 clocks: a write that close after a step
+lands one step earlier in openMSX).
+
+While the envelope holds, openMSX stops its period counter only between the
+blocks of samples it generates, so the counter's phase after a hold has no
+defined value there; the core keeps it running.
+
 ## Disk drive
 
 Mount a `.dsk` image (360 or 720 KB) as drive A from the OSD ("Mount Drive
@@ -230,7 +269,8 @@ without its software database:
 
 Games that openMSX only recognises from its database may need the mapper
 set in the OSD. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
-after openMSX `SCC.cc`). PSG and SCC channels have the same full-scale level.
+after openMSX `SCC.cc`). PSG and SCC channels have about the same full-scale
+level (PSG 4095 x 5/4, SCC 255 x 20).
 
 `tools/mkcart_test.py` writes a small ASCII8 test cartridge; booting it gives
 the same screen as openMSX.

@@ -312,11 +312,10 @@ philips_fdc fdc
 //----------------------------------------------------------------------------
 reg  [3:0] psg_addr;
 wire [7:0] psg_q;
-wire [7:0] psg_a, psg_b, psg_c;
+wire [11:0] psg_a, psg_b, psg_c;
 wire [7:0] psg_iob;
 wire       psg_latch = io_wr_s & sel_psg & (port[1:0] == 2'd0);
 wire       psg_write = io_wr_s & sel_psg & (port[1:0] == 2'd1);
-wire       psg_read  = io_rd & sel_psg & (port[1:0] == 2'd2);
 
 always @(posedge clk) if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= cpu_dout[3:0];
 
@@ -339,25 +338,20 @@ wire [5:0] joy_sel = psg_iob[6] ? port2_n : port1_n;
 // TODO: bit 6 (keyboard type / CSAR) value for the European 8245 to be verified
 wire [7:0] psg_ioa = {cas_bit, 1'b1, joy_sel};     // cassette input: the .CAS player
 
-ym2149 psg
+psg psg
 (
-	.CLK(clk),
-	.CE(cpu_ce_p),
-	.RESET(reset),
-	.BDIR(psg_latch | psg_write),
-	.BC(psg_latch | psg_read),
-	.DI(cpu_dout),
-	.DO(psg_q),
-	.CHANNEL_A(psg_a),
-	.CHANNEL_B(psg_b),
-	.CHANNEL_C(psg_c),
-	.SEL(1'b1),
-	.MODE(1'b0),
-	.ACTIVE(),
-	.IOA_in(psg_ioa),
-	.IOA_out(),
-	.IOB_in(8'hFF),
-	.IOB_out(psg_iob)
+	.clk(clk),
+	.ce(cpu_ce_p),
+	.reset(reset),
+	.wr(psg_write),
+	.addr(psg_addr),
+	.din(cpu_dout),
+	.dout(psg_q),
+	.ch_a(psg_a),
+	.ch_b(psg_b),
+	.ch_c(psg_c),
+	.iob(psg_iob),
+	.step()
 );
 
 // The S-3527 ignores the port direction bits on reads (openMSX: ignorePortDirections)
@@ -589,8 +583,9 @@ end
 //----------------------------------------------------------------------------
 // Signed mix: PSG channel peak = SCC channel peak (as in openMSX, where
 // both give 1.0 at full volume); clamped for two SCC cartridges at once.
-wire  [9:0] psg_sum = psg_a + psg_b + psg_c;
-wire signed [18:0] mix = $signed({1'b0, psg_sum, 4'd0}) + $signed({1'b0, psg_sum, 2'd0})     // x20
+// PSG channel full scale 4095 x 5/4 = 5119 (SCC channel: 255 x 20 = 5100).
+wire [13:0] psg_sum = psg_a + psg_b + psg_c;
+wire signed [18:0] mix = $signed({5'd0, psg_sum}) + $signed({7'd0, psg_sum[13:2]})          // x5/4
                        + (key_click ? 19'sd2048 : 19'sd0)
                        + (19'(c1_sound) + 19'(c2_sound)) * 19'sd20;
 assign audio = (mix > 19'sd32767) ? 16'h7FFF : (mix < -19'sd32768) ? 16'h8000 : mix[15:0];

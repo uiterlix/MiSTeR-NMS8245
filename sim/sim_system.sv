@@ -79,7 +79,14 @@ module sim_system
 	output        dbg_iorq_n,
 	output        dbg_rd_n,
 	output        dbg_wr_n,
-	output        dbg_wait_n
+	output        dbg_wait_n,
+	output        dbg_psg_step,     // PSG generator step and channel levels
+	output [11:0] dbg_psg_a,
+	output [11:0] dbg_psg_b,
+	output [11:0] dbg_psg_c,
+	output        dbg_psg_wr,       // PSG register write: register, value
+	output  [3:0] dbg_psg_reg,
+	output  [7:0] dbg_psg_val
 );
 
 wire        cpu_ce_p, cpu_ce_n;
@@ -242,5 +249,12 @@ assign dbg_iorq_n = cpu_iorq_n;
 assign dbg_rd_n   = cpu_rd_n;
 assign dbg_wr_n   = cpu_wr_n;
 assign dbg_wait_n = cpu_wait_n;
+assign dbg_psg_step = core.psg.step;
+assign dbg_psg_a    = core.psg.ch_a;
+assign dbg_psg_b    = core.psg.ch_b;
+assign dbg_psg_c    = core.psg.ch_c;
+assign dbg_psg_wr   = core.psg.wr;
+assign dbg_psg_reg  = core.psg.addr;
+assign dbg_psg_val  = core.psg.din;
 
 endmodule

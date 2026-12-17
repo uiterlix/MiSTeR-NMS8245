@@ -22,7 +22,7 @@ CORE = ../rtl/nms8245_core.sv \
        ../rtl/vdp/vdp_spr.sv \
        ../rtl/vdp/vdp_cmd.sv \
        ../rtl/vdp/v9938.sv \
-       ../rtl/sound/ym2149.sv
+       ../rtl/sound/psg.sv
 
 AZ80_DIRS  = toplevel control alu registers bus
 AZ80_FILES = $(filter-out a-z80/toplevel/%,$(wildcard $(addprefix a-z80/,$(addsuffix /*.v,$(AZ80_DIRS))))) \

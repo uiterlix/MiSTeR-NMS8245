@@ -580,6 +580,40 @@ int main(int argc, char** argv) {
     out(0xA0, 15); out(0xA1, 0x40);        // select joystick port 2
     out(0xA0, 14);
     check("R14 joystick port 2 selected (cassette input idle = 1)", in(0xA2), 0xFF);
+    {
+        auto psg_w = [](int r, int v) { out(0xA0, r); out(0xA1, v); };
+        auto psg_r = [](int r) { out(0xA0, r); return in(0xA2); };
+        psg_w(1, 0xFF);
+        check("YM2149 reads back all 8 bits", psg_r(1), 0xFF);
+        psg_w(1, 0x00);
+        psg_w(7, 0x7F);
+        check("R7 direction bits: A input, B output", psg_r(7), 0xBF);
+        int16_t base = (int16_t)top->audio;
+        psg_w(8, 15); ticks(4);
+        check("A: tone/noise off, volume 15 = full scale x5/4", (int16_t)top->audio - base, 5118);
+        psg_w(8, 1); ticks(4);
+        check("A: volume 1 = level 3 (1.5 dB steps)", (int16_t)top->audio - base, 32 + 8);
+        // tone period 4: the output toggles every 4 steps = 64 CPU clocks = 384 clocks
+        psg_w(8, 15); psg_w(0, 4); psg_w(7, 0xBE);
+        int last = (int16_t)top->audio, t = 0, edges = 0, first = 0, period = 0;
+        for (int i = 0; i < 3000 && edges < 3; i++) {
+            tick(); t++;
+            int v = (int16_t)top->audio;
+            if (v != last) { if (edges == 1) first = t; if (edges == 2) period = t - first; edges++; last = v; }
+        }
+        check("tone period 4 = 384 clocks per half wave", period, 384);
+        // envelope /|___ (shape 0Dh: attack, hold at the top), period 1:
+        // one level per step, from 0 to 31
+        psg_w(7, 0xBF); psg_w(11, 1); psg_w(12, 0); psg_w(8, 0x10); psg_w(13, 0x0D);
+        int lv0 = (int16_t)top->audio - base;
+        ticks(96 * 16 * 6);
+        check("envelope 0Dh starts at level 0 (or 1 after one step)", lv0 <= 28, 1);
+        check("... and holds at the top", (int16_t)top->audio - base, 5118);
+        psg_w(13, 0x00);
+        ticks(40 * 16 * 6);
+        check("envelope 00h decays to 0 and holds", (int16_t)top->audio - base, 0);
+        psg_w(8, 0); psg_w(0, 0); psg_w(11, 0); psg_w(7, 0xB8);
+    }
 
     printf("Keyboard\n");
     out(0xAA, 0x52);                       // row 2
