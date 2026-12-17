@@ -202,6 +202,23 @@ The user LED is on while the tape moves.
 `tools/mkcas_test.py` writes a test tape (an ASCII BASIC program); loading
 it with `RUN"CAS:"` gives the same screen as openMSX.
 
+## Comparing the boot with openMSX
+
+`tools/openmsx_iolog.tcl` logs every I/O write of an openMSX run with its
+time; `tools/cmp_iolog.py` compares that with the boot simulation's
+`--trace` log (aligned on the first write, VDP status polling left out).
+With openMSX 18.0 and an empty RTC memory on both sides (start openMSX with
+`OPENMSX_HOME` pointing to an empty directory), the first 48,531 writes
+(3.46 s: BIOS, logo, disk ROM) come in the same order with the same values,
+and every instruction takes the same time as in openMSX: the time offset is
+0 except where a VDP command finishes a poll iteration earlier or later.
+openMSX 22.0, which this core's command engine follows, changed command
+timing (start delays, LMMM/YMMM), so those differences are expected against
+18.0. (openMSX logs the start of the writing instruction, the simulation
+the I/O cycle, so `OUT (C),r` writes show 2 T-states later than `OUT (n),A`
+ones.) Once the offset is a few tens of microseconds, an interrupt arrives
+at a different instruction and the runs part.
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
@@ -217,8 +234,9 @@ it with `RUN"CAS:"` gives the same screen as openMSX.
 6. **Cartridges and cassette** done (common mappers + SCC, .CAS). Next:
    SRAM mappers (ASCII8/16 with battery RAM), SCC+, cassette sound,
    saving to tape, printer.
-7. **Lockstep verification.** Have openMSX log every bus cycle, have the
-   simulation log the same, and diff the two.
+7. **Lockstep verification.** I/O write timelines match openMSX 18.0 (see
+   above); next: compare with openMSX 22.0, and beyond the first interrupt
+   that lands differently.
 
 ## References
 
