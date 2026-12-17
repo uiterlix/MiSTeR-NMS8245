@@ -612,17 +612,21 @@ begin
                     if I_CCF = '1' then
                         -- CCF
                         F(Flag_C) <= not F(Flag_C);
-                        F(Flag_Y) <= F(Flag_Y) or ACC(5);   -- NMOS Z80: X/Y = (F | A), as openMSX
+                        -- X/Y from A only: the NMS 8245 has a Zilog Z0840004PSC,
+                        -- which behaves like a NEC NMOS here (azesmbog 2022, see
+                        -- redcode/Z80 Z80.c); openMSX uses F | A, other Zilog
+                        -- parts (Q ^ F) | A
+                        F(Flag_Y) <= ACC(5);
                         F(Flag_H) <= F(Flag_C);
-                        F(Flag_X) <= F(Flag_X) or ACC(3);
+                        F(Flag_X) <= ACC(3);
                         F(Flag_N) <= '0';
                     end if;
                     if I_SCF = '1' then
                         -- SCF
                         F(Flag_C) <= '1';
-                        F(Flag_Y) <= F(Flag_Y) or ACC(5);
+                        F(Flag_Y) <= ACC(5);                -- as CCF: from A only
                         F(Flag_H) <= '0';
-                        F(Flag_X) <= F(Flag_X) or ACC(3);
+                        F(Flag_X) <= ACC(3);
                         F(Flag_N) <= '0';
                     end if;
                 end if;

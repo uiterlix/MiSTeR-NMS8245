@@ -9,7 +9,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 
 | Part | Implementation | Status |
 |---|---|---|
-| Z80 @ 3.55 MHz + M1 wait | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
+| Z80 @ 3.55 MHz + M1 wait (Zilog Z0840004PSC) | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
 | S-3527 MSX-ENGINE: M1 wait, I/O decoding, PPI, slot 3 expansion, mapper registers | `rtl/s3527.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/psg.sv` | done, after openMSX: the same output as openMSX step for step (see below); port directions ignored, like the S-3527 |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
@@ -146,6 +146,12 @@ What the core is checked against besides openMSX:
 - **msx.org wiki**: Zilog Z8400APS CPU, keyboard variants (/00 Dutch
   QWERTY, /16 Spanish with Ñ, /19 French AZERTY; the Phonola NMS 8245 is
   a rebadged /00).
+- **Photo of a main board (PPPCG2011B)**: Zilog **Z0840004PSC** Z80 (date
+  code 8701; the msx.org wiki's Z8400APS may be another production run),
+  Yamaha S3527 (revision 3527B), Kyocera M60003A gate array, eight
+  MB81464-12 / TMS4464-12 DRAMs, system ROM RP23102 "PHILIPS V1.06
+  INT/SPAIN". The CPU decides the SCF/CCF flags (see *Instruction
+  test*).
 
 ## V9938
 
@@ -404,8 +410,12 @@ sets MEMPTR, each followed by `BIT 0,(HL)`, whose X/Y flags show MEMPTR bits
 
 It found these T80 bugs, now fixed in `rtl/cpu`: `INC/DEC DE` with a DD/FD
 prefix changed BC, `RET`/`JP nn`, `LD A,(BC)`, `LD A,(DE)`, `LD A,(nn)` and
-`RLD`/`RRD` did not set MEMPTR (seen in the X/Y flags of `BIT n,(HL)`), SCF/CCF X/Y flags are `(F | A)` on an NMOS Z80, and ED 77
-and ED 7E were swapped (NOP / IM 2). All values now match. The 9 undocumented
+`RLD`/`RRD` did not set MEMPTR (seen in the X/Y flags of `BIT n,(HL)`), and ED 77
+and ED 7E were swapped (NOP / IM 2). All values match, except SCF and CCF
+by design: the NMS 8245 has a Zilog Z0840004PSC (photo of the main board),
+which takes their X/Y flags from A only, like a NEC NMOS Z80 (measured by
+azesmbog in 2022, see the redcode/Z80 notes); openMSX uses `F | A`, other
+Zilog parts `(Q ^ F) | A`. The core follows the chip. The 9 undocumented
 `ED xx` NOPs take 10 T-states in the core (two M1 cycles, as on a Z80) and 5
 in openMSX, which counts only one.
 
