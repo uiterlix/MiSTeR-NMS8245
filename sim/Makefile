@@ -18,7 +18,7 @@ CORE = ../rtl/nms8245_core.sv \
        ../rtl/rp5c01.sv \
        ../rtl/fdc/fdd_image.sv \
        ../rtl/fdc/philips_fdc.sv \
-       ../rtl/sdram.sv ../rtl/cart/scc.sv ../rtl/cart/cart_slot.sv \
+       ../rtl/sdram.sv ../rtl/cart/scc.sv ../rtl/cart/cart_slot.sv ../rtl/cas_player.sv \
        ../rtl/vdp/vdp_spr.sv \
        ../rtl/vdp/vdp_cmd.sv \
        ../rtl/vdp/v9938.sv \

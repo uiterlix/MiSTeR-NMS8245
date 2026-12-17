@@ -91,13 +91,15 @@ module nms8245_core
 
 	// cartridges in slots 1 and 2: images in SDRAM, 2 MB per slot
 	input         cart_dl,         // download of an image
-	input         cart_dl_slot,    // 0: slot 1, 1: slot 2
+	input   [1:0] cart_dl_slot,    // 0: slot 1, 1: slot 2, 2: cassette (.CAS)
 	input         cart_dl_wr,
 	input  [20:0] cart_dl_addr,
 	input   [7:0] cart_dl_data,
 	output        cart_dl_wait,
 	input   [2:0] cart1_type,      // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
 	input   [2:0] cart2_type,
+	input         cas_rewind,
+	output        cas_active,      // tape moving
 
 	input         sdram_init,
 	output [12:0] SDRAM_A,
@@ -319,7 +321,7 @@ always @(posedge clk) if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= cp
 // Port A: joystick (selected by port B bit 6), keyboard layout, cassette in
 wire [5:0] joy_sel = psg_iob[6] ? joy2_n : joy1_n;
 // TODO: bit 6 (keyboard type / CSAR) value for the European 8245 to be verified
-wire [7:0] psg_ioa = {cas_in, 1'b1, joy_sel};
+wire [7:0] psg_ioa = {cas_bit, 1'b1, joy_sel};     // cassette input: the .CAS player
 
 ym2149 psg
 (
@@ -406,7 +408,7 @@ cart_slot cart1
 	.clk(clk),
 	.reset(reset),
 	.ce_3m58(cpu_ce_p),
-	.dl(cart_dl & ~cart_dl_slot),
+	.dl(cart_dl & (cart_dl_slot == 2'd0)),
 	.dl_wr(cart_dl_wr),
 	.dl_addr(cart_dl_addr),
 	.dl_data(cart_dl_data),
@@ -429,7 +431,7 @@ cart_slot cart2
 	.clk(clk),
 	.reset(reset),
 	.ce_3m58(cpu_ce_p),
-	.dl(cart_dl & cart_dl_slot),
+	.dl(cart_dl & (cart_dl_slot == 2'd1)),
 	.dl_wr(cart_dl_wr),
 	.dl_addr(cart_dl_addr),
 	.dl_data(cart_dl_data),
@@ -447,25 +449,74 @@ cart_slot cart2
 	.mtype()
 );
 
-// SDRAM: image download, or a CPU read of a cartridge ROM (started at the
-// beginning of the read; done within 7 clocks, the CPU takes the data
-// at least 12 clocks after MREQ)
+//----------------------------------------------------------------------------
+// Cassette (.CAS image in SDRAM at 4 MB)
+//----------------------------------------------------------------------------
+wire        sdr_ready, sdr_busy, sdr_ready_b;
+wire  [7:0] sdr_q;
+wire        cas_dl = cart_dl & (cart_dl_slot == 2'd2);
+wire        cas_rd_req, cas_bit;
+wire [20:0] cas_rd_addr;
+
+cas_player cas
+(
+	.clk(clk),
+	.dl(cas_dl),
+	.dl_wr(cart_dl_wr),
+	.dl_addr(cart_dl_addr),
+	.rewind(cas_rewind),
+	.motor(~cas_motor_n),
+	.rd_req(cas_rd_req),
+	.rd_addr(cas_rd_addr),
+	.rd_ready(sdr_ready_b),
+	.rd_data(sdr_q),
+	.cas_bit(cas_bit),
+	.active(cas_active)
+);
+
+//----------------------------------------------------------------------------
+// SDRAM
+//
+// Port A: cartridge image download (machine in reset), or a CPU read of a
+// cartridge ROM (started at the beginning of the read; done within 9
+// clocks, the CPU takes the data at least 12 clocks after MREQ).
+// Port B: cassette image download and playback (the CPU keeps running).
+// Its requests wait for a moment when port A cannot be needed for at least
+// 10 clocks: a memory cycle that started without a cartridge read, or just
+// after a cartridge read was served.
+//----------------------------------------------------------------------------
 wire       cart_rd = mem_rd_s & ((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_rd));
-wire       sdr_ready, sdr_busy;
-wire [7:0] sdr_q;
 reg  [7:0] cart_q;
+
+wire       b_safe = reset | (mem_rd_s & ~cart_rd) | mem_wr_s | sdr_ready;
+reg        b_pend = 0, b_busy = 0, b_wr;
+reg [20:0] b_addr;
+reg  [7:0] b_din;
+wire       b_go = b_pend & ~b_busy & b_safe;
+
+always @(posedge clk) begin
+	if(cas_rd_req) begin b_pend <= 1; b_wr <= 0; b_addr <= cas_rd_addr; end
+	if(cas_dl & cart_dl_wr) begin b_pend <= 1; b_wr <= 1; b_addr <= cart_dl_addr; b_din <= cart_dl_data; end
+	if(b_go) begin b_pend <= 0; b_busy <= 1; end
+	if(sdr_ready_b) b_busy <= 0;
+end
 
 sdram sdram
 (
 	.clk(clk),
 	.init(sdram_init),
-	.addr(cart_dl ? {3'b000, cart_dl_slot, cart_dl_addr} : {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
-	.rd(~cart_dl & cart_rd),
-	.wr(cart_dl & cart_dl_wr),
+	.addr((cart_dl & ~cas_dl) ? {3'b000, cart_dl_slot[0], cart_dl_addr} : {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
+	.rd(~(cart_dl & ~cas_dl) & cart_rd),
+	.wr(cart_dl & ~cas_dl & cart_dl_wr),
 	.din(cart_dl_data),
 	.dout(sdr_q),
 	.ready(sdr_ready),
 	.busy(sdr_busy),
+	.addr_b({4'b0010, b_addr}),
+	.rd_b(b_go & ~b_wr),
+	.wr_b(b_go & b_wr),
+	.din_b(b_din),
+	.ready_b(sdr_ready_b),
 	.SDRAM_A(SDRAM_A),
 	.SDRAM_BA(SDRAM_BA),
 	.SDRAM_DQ_I(SDRAM_DQ_I),
@@ -480,7 +531,7 @@ sdram sdram
 	.SDRAM_CKE(SDRAM_CKE)
 );
 
-assign cart_dl_wait = cart_dl & sdr_busy;
+assign cart_dl_wait = cas_dl ? (b_pend | b_busy) : (cart_dl & sdr_busy);
 
 always @(posedge clk) begin
 	if(cart_rd) cart_q <= 8'hFF;

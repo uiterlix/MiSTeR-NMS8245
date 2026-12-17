@@ -573,13 +573,13 @@ int main(int argc, char** argv) {
     out(0xA0, 7);
     check("R7 read back", in(0xA2), 0xB8);
     out(0xA0, 14);
-    check("R14 = joystick/cassette inputs", in(0xA2), 0x7F);
+    check("R14 = joystick/cassette inputs", in(0xA2), 0xFF);
     top->joy1_n = 0x3E;                    // port 1 up
     ticks(2);
-    check("R14 joystick 1 up", in(0xA2), 0x7E);
+    check("R14 joystick 1 up", in(0xA2), 0xFE);
     out(0xA0, 15); out(0xA1, 0x40);        // select joystick port 2
     out(0xA0, 14);
-    check("R14 joystick port 2 selected", in(0xA2), 0x7F);
+    check("R14 joystick port 2 selected (cassette input idle = 1)", in(0xA2), 0xFF);
 
     printf("Keyboard\n");
     out(0xAA, 0x52);                       // row 2

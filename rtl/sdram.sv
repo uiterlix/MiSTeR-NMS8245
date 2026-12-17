@@ -10,7 +10,8 @@
 //
 //  A request is a one-clock pulse of rd or wr with addr/din valid; ready
 //  pulses when the access is done (dout valid for a read). A request that
-//  arrives while busy is remembered and served next. Auto refresh every
+//  arrives while busy is remembered and served next. Port B (ready_b) is served when port A has nothing pending; its user must only
+//  request when no port A request can follow within 10 clocks. Auto refresh every
 //  7.4 us (8192 rows per 64 ms needs 7.8 us).
 //
 //  Worst case read latency from rd to ready: 2 clocks of a running refresh
@@ -29,6 +30,12 @@ module sdram
 	output reg  [7:0] dout,
 	output reg        ready,
 	output            busy,
+
+	input      [24:0] addr_b,
+	input             rd_b,
+	input             wr_b,
+	input       [7:0] din_b,
+	output reg        ready_b,
 
 	output reg [12:0] SDRAM_A,
 	output reg  [1:0] SDRAM_BA,
@@ -75,13 +82,27 @@ reg        p_rd = 0, p_wr = 0;
 reg [24:0] p_addr;
 reg  [7:0] p_din;
 reg        a0;
+reg        p_rd_b = 0, p_wr_b = 0;
+reg [24:0] p_addr_b;
+reg  [7:0] p_din_b;
+reg [24:0] cur_addr;
+reg  [7:0] cur_din;
+reg        cur_wr, cur_b;
 
 assign busy = (state != S_IDLE) | p_rd | p_wr;
 
 always @(posedge clk) begin
 	cmd         <= CMD_NOP;
 	ready       <= 0;
+	ready_b     <= 0;
 	SDRAM_DQ_OE <= 0;
+
+	if(rd_b | wr_b) begin
+		p_rd_b   <= rd_b;
+		p_wr_b   <= wr_b;
+		p_addr_b <= addr_b;
+		p_din_b  <= din_b;
+	end
 
 	if(rd | wr) begin
 		p_rd   <= rd;
@@ -96,6 +117,8 @@ always @(posedge clk) begin
 		init_cnt <= 0;
 		p_rd     <= 0;
 		p_wr     <= 0;
+		p_rd_b   <= 0;
+		p_wr_b   <= 0;
 	end
 	else case(state)
 		// 100 us of NOPs, precharge all, 8 refreshes, mode register
@@ -124,28 +147,46 @@ always @(posedge clk) begin
 				cmd      <= CMD_ACTIVE;
 				SDRAM_A  <= (rd | wr) ? addr[24:12] : p_addr[24:12];
 				SDRAM_BA <= (rd | wr) ? addr[11:10] : p_addr[11:10];
+				cur_addr <= (rd | wr) ? addr : p_addr;
+				cur_din  <= (rd | wr) ? din  : p_din;
+				cur_wr   <= (rd | wr) ? wr   : p_wr;
+				cur_b    <= 0;
+				p_rd     <= 0;
+				p_wr     <= 0;
+				state    <= S_RW;
+			end
+			else if(p_rd_b | p_wr_b | rd_b | wr_b) begin
+				cmd      <= CMD_ACTIVE;
+				SDRAM_A  <= (rd_b | wr_b) ? addr_b[24:12] : p_addr_b[24:12];
+				SDRAM_BA <= (rd_b | wr_b) ? addr_b[11:10] : p_addr_b[11:10];
+				cur_addr <= (rd_b | wr_b) ? addr_b : p_addr_b;
+				cur_din  <= (rd_b | wr_b) ? din_b  : p_din_b;
+				cur_wr   <= (rd_b | wr_b) ? wr_b   : p_wr_b;
+				cur_b    <= 1;
+				p_rd_b   <= 0;
+				p_wr_b   <= 0;
 				state    <= S_RW;
 			end
 
 		S_RW: begin
-			SDRAM_A    <= {4'b0010, p_addr[9:1]};   // A10: auto-precharge
-			SDRAM_DQML <= p_addr[0];
-			SDRAM_DQMH <= ~p_addr[0];
-			a0         <= p_addr[0];
-			if(p_wr) begin
+			SDRAM_A    <= {4'b0010, cur_addr[9:1]};   // A10: auto-precharge
+			SDRAM_DQML <= cur_addr[0];
+			SDRAM_DQMH <= ~cur_addr[0];
+			a0         <= cur_addr[0];
+			if(cur_wr) begin
 				cmd         <= CMD_WRITE;
-				SDRAM_DQ_O  <= {p_din, p_din};
+				SDRAM_DQ_O  <= {cur_din, cur_din};
 				SDRAM_DQ_OE <= 1;
 				wcnt        <= 3'd3;          // tWR (2 clocks) + tRP before the next ACTIVE
 				state       <= S_REF;
-				ready       <= 1;
+				ready       <= ~cur_b;
+				ready_b     <= cur_b;
 			end
 			else begin
 				cmd   <= CMD_READ;
 				wcnt  <= 3'd2;
 				state <= S_WAIT;
 			end
-			if(!(rd | wr)) begin p_rd <= 0; p_wr <= 0; end
 		end
 
 		S_WAIT: begin
@@ -154,8 +195,9 @@ always @(posedge clk) begin
 		end
 
 		S_DATA: begin
-			dout  <= a0 ? SDRAM_DQ_I[15:8] : SDRAM_DQ_I[7:0];
-			ready <= 1;
+			dout    <= a0 ? SDRAM_DQ_I[15:8] : SDRAM_DQ_I[7:0];
+			ready   <= ~cur_b;
+			ready_b <= cur_b;
 			state <= S_IDLE;
 		end
 

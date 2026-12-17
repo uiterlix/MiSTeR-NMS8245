@@ -106,6 +106,7 @@ reg  [2:0] guess;
 reg [15:0] g, best;
 reg  [7:0] c9;
 always @* begin
+	g = 0; best = 0;
 	c9 = (size <= 22'h2000) ? b8k : b16k;
 	if((size <= 22'h2000 ? init_a[12:0] : {1'b0, init_a[13:0]}) < 13'd10) c9 = h0[init_a[3:0]];
 	if(size == 0) guess = T_NONE;

@@ -173,7 +173,8 @@ assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = 0;
 
-assign LED_USER    = ioctl_download;
+wire   cas_active;
+assign LED_USER    = ioctl_download | cas_active;
 assign LED_DISK    = {1'b0, fdd_led};
 assign LED_POWER   = 0;
 assign BUTTONS     = 0;
@@ -198,6 +199,9 @@ localparam CONF_STR = {
 	"O46,Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K;",
 	"F3,ROMMX1MX2,Load Cartridge 2;",
 	"O79,Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K;",
+	"-;",
+	"F4,CAS,Load Cassette;",
+	"TA,Rewind Cassette;",
 	"-;",
 	"O1,Aspect ratio,Original,Full Screen;",
 	"O23,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%;",
@@ -298,8 +302,10 @@ reg rom_loaded = 0;
 always @(posedge clk_sys) if(rom_download) rom_loaded <= 1;
 
 // Index 2 / 3 = cartridge 1 / 2 (into SDRAM, 2 MB each); the machine is
-// held in reset while loading, like switching the power off to insert one
+// held in reset while loading, like switching the power off to insert one.
+// Index 4 = cassette (.CAS, into SDRAM): no reset, like inserting a tape.
 wire cart_download = ioctl_download && (ioctl_index[5:0] == 6'd2 || ioctl_index[5:0] == 6'd3);
+wire cas_download  = ioctl_download && (ioctl_index[5:0] == 6'd4);
 
 wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded | cart_download;
 
@@ -402,14 +408,16 @@ nms8245_core core
 	.caps_led(caps_led),
 	.fdd_led(fdd_led),
 
-	.cart_dl(cart_download),
-	.cart_dl_slot(ioctl_index[5:0] == 6'd3),
+	.cart_dl(cart_download | cas_download),
+	.cart_dl_slot(cas_download ? 2'd2 : {1'b0, ioctl_index[5:0] == 6'd3}),
 	.cart_dl_wr(ioctl_wr && ioctl_addr[26:21] == 0),
 	.cart_dl_addr(ioctl_addr[20:0]),
 	.cart_dl_data(ioctl_dout),
 	.cart_dl_wait(cart_dl_wait),
 	.cart1_type(status[6:4]),
 	.cart2_type(status[9:7]),
+	.cas_rewind(status[10]),
+	.cas_active(cas_active),
 
 	.sdram_init(~locked),
 	.SDRAM_A(SDRAM_A),

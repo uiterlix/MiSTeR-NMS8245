@@ -13,6 +13,7 @@
 // --disk    .dsk image in drive A (inserted before reset)
 // --disk-out write the image back here at the end (writes are kept in memory)
 // --cart1, --cart2  ROM image in cartridge slot 1 / 2 (loaded into SDRAM)
+// --cas     .CAS image in the cassette player (loaded before reset)
 // --cart1-type, --cart2-type  mapper: 0 auto (default), 1 plain, 2 ASCII8,
 //           3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
 
@@ -92,7 +93,7 @@ static bool load_cart(int slot, const std::string& path, int type) {
     int c;
     while ((c = fgetc(f)) != EOF && v.size() < (2u << 20)) v.push_back((uint8_t)c);
     fclose(f);
-    if (slot == 1) top->cart1_type = type; else top->cart2_type = type;
+    if (slot == 1) top->cart1_type = type; else if (slot == 2) top->cart2_type = type;
     top->cart_dl = 1; top->cart_dl_slot = slot - 1;
     for (int i = 0; i < 4; i++) tick();
     for (uint32_t i = 0; i < v.size(); i++) {
@@ -104,7 +105,7 @@ static bool load_cart(int slot, const std::string& path, int type) {
     }
     for (int i = 0; i < 4; i++) tick();
     top->cart_dl = 0;
-    printf("cartridge %d: %s, %zu bytes\n", slot, path.c_str(), v.size());
+    printf("%s %d: %s, %zu bytes\n", slot == 3 ? "cassette" : "cartridge", slot, path.c_str(), v.size());
     return true;
 }
 
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
 
     std::string rom_path, out_dir = "frames", trace_path, type_text;
     int type_at = 520;
-    std::string disk_path, disk_out, cart_path[2];
+    std::string disk_path, disk_out, cart_path[2], cas_path;
     int cart_type[2] = {0, 0};
     int frames = 300, every = 25;
     for (int i = 1; i < argc; i++) {
@@ -160,6 +161,7 @@ int main(int argc, char** argv) {
         else if (a == "--cart1") cart_path[0] = next();
         else if (a == "--cart2") cart_path[1] = next();
         else if (a == "--cart1-type") cart_type[0] = atoi(next().c_str());
+        else if (a == "--cas") cas_path = next();
         else if (a == "--cart2-type") cart_type[1] = atoi(next().c_str());
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
@@ -193,6 +195,7 @@ int main(int argc, char** argv) {
     top->rom_wr = 0;
     for (int s = 0; s < 2; s++)
         if (!cart_path[s].empty() && !load_cart(s + 1, cart_path[s], cart_type[s])) return 2;
+    if (!cas_path.empty() && !load_cart(3, cas_path, 0)) return 2;
     for (int i = 0; i < 200; i++) tick();
     top->rtc[2] = 1;
     top->reset = 0;
@@ -219,6 +222,11 @@ int main(int argc, char** argv) {
         if (top->fdd_led != old_led) {
             old_led = top->fdd_led;
             printf("%8.3f s  drive A motor %s\n", cycles / 21477270.0, old_led ? "on" : "off");
+        }
+        static bool old_cas = false;
+        if (top->cas_active != old_cas) {
+            old_cas = top->cas_active;
+            printf("%8.3f s  tape %s\n", cycles / 21477270.0, old_cas ? "moving" : "stopped");
         }
 
         // CPU bus trace

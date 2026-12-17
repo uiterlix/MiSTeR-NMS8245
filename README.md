@@ -19,7 +19,8 @@ generic or "enhanced" MSX. Behaviour is checked against
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
 | Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below) |
-| Cassette, printer | | not yet |
+| Cassette | `rtl/cas_player.sv` | .CAS images played like openMSX (see below) |
+| Printer | | not connected (reads BUSY) |
 
 Memory map (from openMSX `Philips_NMS_8245.xml`):
 
@@ -187,6 +188,20 @@ after openMSX `SCC.cc`). PSG and SCC channels have the same full-scale level.
 `tools/mkcart_test.py` writes a small ASCII8 test cartridge; booting it gives
 the same screen as openMSX.
 
+## Cassette
+
+*Load Cassette* puts a .CAS image in the cassette player (SDRAM, 2 MB; the
+machine keeps running), *Rewind Cassette* winds it back. The image is
+played into the cassette input the way openMSX converts it: 3744 baud FSK
+(the BIOS adapts to the speed of the header tone), 2 s of silence and a long
+header tone before each file, 1 s and a short tone before data blocks. The
+tape only moves while the motor relay is on, so `RUN"CAS:"`, `BLOAD"CAS:",R`
+and `CLOAD` work as on the real machine, with the same timing as openMSX.
+The user LED is on while the tape moves.
+
+`tools/mkcas_test.py` writes a test tape (an ASCII BASIC program); loading
+it with `RUN"CAS:"` gives the same screen as openMSX.
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
@@ -199,8 +214,9 @@ the same screen as openMSX.
 5. **RTC.** Time keeping and initialisation from the MiSTer clock done
    (files get the right date). Next: saving the battery-backed memory
    (blocks 2 and 3: screen settings, password, prompt).
-6. **Cartridges** done (common mappers + SCC). Next: SRAM mappers
-   (ASCII8/16 with battery RAM), SCC+, cassette, printer.
+6. **Cartridges and cassette** done (common mappers + SCC, .CAS). Next:
+   SRAM mappers (ASCII8/16 with battery RAM), SCC+, cassette sound,
+   saving to tape, printer.
 7. **Lockstep verification.** Have openMSX log every bus cycle, have the
    simulation log the same, and diff the two.
 
