@@ -433,6 +433,16 @@ static void test_cart() {
         check("64 random bank reads from SDRAM", bad, 0);
     }
 
+    printf("Cartridge: ASCII8 128 KB, registers written at 68FF/70FF/78FF (guessed)\n");
+    auto a8w = make_img(0x20000);
+    put_triples(a8w, 0x100, 0x68FF, 5); put_triples(a8w, 0x200, 0x70FF, 5); put_triples(a8w, 0x300, 0x78FF, 5);
+    load_cart(1, a8w, 0);
+    out(0xA8, 0x55);
+    wr(0x70FF, 7);
+    check("70FF=7: 8000 = block 7 (ASCII8, not generic 8 KB)", rd12(0x8000), at(a8w, 7, 0x8000));
+    wr(0x68FF, 9);
+    check("68FF=9: 6000 = block 9", rd12(0x6001), at(a8w, 9, 0x6001));
+
     printf("Cartridge: ASCII16 (OSD choice), 128 KB\n");
     auto a16 = make_img(0x20000);
     load_cart(1, a16, 3);

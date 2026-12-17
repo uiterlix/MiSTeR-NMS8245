@@ -90,6 +90,7 @@ reg  [7:0] b8k, b16k;             // bytes at init & 1FFF and init & 3FFF
 reg  [7:0] p1, p2;                // the two bytes before the current one
 reg  [7:0] p3;
 reg [15:0] n_scc, n_kon, n_a8, n_a16;
+reg [15:0] n_a8w;          // writes anywhere in 6800-6FFF / 7800-7FFF (fallback)
 reg        dl_d;
 
 initial for(int i = 0; i < 10; i++) begin h0[i] = 0; h1[i] = 0; end
@@ -101,7 +102,7 @@ always @(posedge clk) begin
 	dl_d <= dl;
 	if(dl & ~dl_d) begin
 		size <= 0;
-		n_scc <= 0; n_kon <= 0; n_a8 <= 0; n_a16 <= 0;
+		n_scc <= 0; n_kon <= 0; n_a8 <= 0; n_a16 <= 0; n_a8w <= 0;
 		for(int i = 0; i < 10; i++) begin h0[i] <= 0; h1[i] <= 0; end
 	end
 	else if(dl & dl_wr) begin
@@ -121,6 +122,9 @@ always @(posedge clk) begin
 				16'h77FF:                     n_a16 <= n_a16 + 16'd1;
 				default: ;
 			endcase
+			// only ASCII8 has registers in 6800-6FFF and 7800-7FFF
+			if((p1[7:3] == 5'b01101 || p1[7:3] == 5'b01111) && !(p1[2:0] == 3'd0 && p2 == 8'h00))
+				n_a8w <= n_a8w + 16'd1;   // the exact 6800/7800 are counted above
 		end
 		p3 <= p2; p2 <= p1; p1 <= dl_data;
 	end
@@ -150,6 +154,11 @@ always @* begin
 	else if(size == 22'h10000 && !ab0) guess = T_PLAIN;
 	else begin
 		guess = T_GEN8; best = 0;
+		// Not in openMSX's guess (it knows such dumps from its database): if
+		// none of the exact register addresses is written, writes elsewhere
+		// in the ASCII8-only register windows mean ASCII8 (the ASCII8 dump of
+		// Nemesis writes 68FF, 70FF, 78FF)
+		if(n_a8w != 0) guess = T_ASCII8;
 		g = (n_a8 != 0) ? n_a8 - 16'd1 : 16'd0;
 		if(g != 0 && g >= best) begin guess = T_ASCII8;  best = g; end
 		if(n_a16 != 0 && n_a16 >= best) begin guess = T_ASCII16; best = n_a16; end
