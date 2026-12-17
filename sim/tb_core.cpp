@@ -493,6 +493,49 @@ static void test_cart() {
     wr(0x988F, 0x00);
     ticks(300 * 6);
     check("... and is silent when disabled", (int16_t)top->audio - base, 0);
+
+    printf("Cartridge: Sound Cartridge (SCC+) in slot 2\n");
+    load_cart(2, {}, 7);
+    out(0xA8, 0xAA);
+    wr(0x4000, 0x99);
+    wr(0xBFFE, 0x10);                      // all banks RAM
+    wr(0x4000, 0x11); wr(0x6000, 0x22); wr(0x8000, 0x33); wr(0xA000, 0x44);
+    check("RAM mode: bank 1 RAM", rd12(0x4000), 0x11);
+    check("RAM mode: bank 4 RAM", rd12(0xA000), 0x44);
+    wr(0x5000, 0x77);                      // a RAM write, not a bank register
+    check("RAM mode: 5000 is RAM", rd12(0x5000), 0x77);
+    wr(0xBFFF, 0x00);                      // ROM mode (mirror of BFFE)
+    wr(0x5000, 5);                         // bank 1 = block 5
+    wr(0xBFFE, 0x01);                      // bank 1 RAM
+    wr(0x4000, 0x55);
+    wr(0xBFFE, 0x00); wr(0x5000, 0x10);    // block 0 (value & 0F)
+    check("bank register: block 0", rd12(0x4000), 0x11);
+    wr(0x5000, 5);
+    check("bank register: block 5", rd12(0x4000), 0x55);
+    wr(0xBFFE, 0x04); wr(0x8000, 0xAB);
+    check("mode 04: bank 3 not RAM outside SCC+ mode", rd12(0x8000), 0x33);
+    wr(0xBFFE, 0x24); wr(0x8000, 0xAB);
+    check("mode 24: bank 3 RAM", rd12(0x8000), 0xAB);
+    wr(0xBFFE, 0x00); wr(0x9000, 0x3F);    // SCC mode, SCC at 9800
+    wr(0x9800, 0x40);
+    check("SCC mode: wave write/read", rd12(0x9800), 0x40);
+    wr(0x9860, 0x12);
+    check("SCC mode: channel 4 write also writes channel 5 (read at 98A0)", rd12(0x98A0), 0x12);
+    check("SCC mode: 9880 reads FF", rd12(0x9880), 0xFF);
+    wr(0xBFFE, 0x20); wr(0xB000, 0x80);    // SCC+ mode, SCC+ at B800
+    check("SCC+ mode: 9800 is memory again", rd12(0x9800) != 0x40, 1);
+    check("SCC+ mode: B800 wave", rd12(0xB800), 0x40);
+    wr(0xB880, 0x77);
+    check("SCC+ mode: channel 5 wave separate", rd12(0xB880), 0x77);
+    check("... channel 4 unchanged", rd12(0xB860), 0x12);
+    base = (int16_t)top->audio;
+    for (int i = 0; i < 32; i++) wr(0xB800 + i, 0x7F);
+    wr(0xB8A0, 0x00); wr(0xB8A1, 0x01);    // period 256 at A0 in SCC+ mode
+    wr(0xB8AA, 15); wr(0xB8AF, 0x01);
+    ticks(300 * 6);
+    check("SCC+ mode: channel 1 sounds", (int16_t)top->audio - base, 119 * 281 / 16);
+    wr(0xB8AF, 0x00);
+    wr(0xBFFE, 0x00);
     out(0xA8, 0x00);
     top->cart2_type = 0;
 }

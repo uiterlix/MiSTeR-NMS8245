@@ -18,7 +18,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
-| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below) |
+| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | plain, ASCII8/16, Konami, Konami SCC (with SCC sound), generic 8 KB; auto-detected (see below); Konami Sound Cartridge (SCC+) |
 | Mouse | `rtl/mouse.sv` | MSX mouse protocol like openMSX, from the MiSTer's USB/PS2 mouse, on port 1 or 2 (OSD) |
 | Cassette | `rtl/cas_player.sv` | .CAS images played like openMSX (see below) |
 | Printer | | not connected (reads BUSY) |
@@ -271,6 +271,29 @@ Games that openMSX only recognises from its database may need the mapper
 set in the OSD. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
 after openMSX `SCC.cc`).
 
+**Sound Cartridge (SCC+).** Cartridge mapper type *Sound Cart SCC+* puts
+Konami's Sound Cartridge (SCC-I) in the slot, no image needed: 128 KB RAM
+(openMSX subtype "expanded", so both Snatcher and SD Snatcher work), bank
+registers, the mode register at BFFE/BFFF, SCC mode at 9800 and SCC+ mode
+(five independent waves) at B800, after openMSX `MSXSCCPlusCart.cc` and
+`SCC.cc`. The RAM is not cleared at power-up (openMSX clears it).
+`tools/mksccptest.py` builds a test cartridge for slot 1 that exercises it in
+slot 2 (RAM banking, every register in both modes, deformation with rotation
+reads at exact times, write protection) and logs every value read; with an
+"expanded" Sound Cartridge extension in openMSX, all 542 values match:
+
+    python3 tools/mksccptest.py sccptest.rom
+    IOLOG=omsx.log openmsx -machine Philips_NMS_8245 -cart sccptest.rom -ext <expanded SCC+> -script tools/openmsx_iolog.tcl
+    sim/obj_boot_t80/Vsim_system --rom ... --cart1 sccptest.rom --cart2-type 7 --frames 300 --trace sim.log
+    python3 tools/cmp_sccptest.py omsx.log sim.log
+
+It led to three SCC fixes: rotation runs for every period (openMSX reads
+use ticks / (period + 1) also for periods of 8 or less), channel 4 rotates
+with channel 5's period only when the unmasked deformation register is
+01xxxxxx, and an SCC read takes its value (and its side effect on the
+deformation register) one CPU clock after the read starts, where openMSX
+puts it relative to writes.
+
 Sound levels are openMSX's for this machine and a ROM cartridge: PSG
 channel 21000, key click 16000 (an 8-bit DAC stepping from 80h to FFh), SCC
 9000 (x 1/128); with openMSX's 1.0 at 8192, a PSG channel peaks at 5246,
@@ -368,9 +391,9 @@ accepted right after `LD A,I` or `LD A,R` leaves P/V at 0 instead of IFF2
 5. **RTC.** Time keeping and initialisation from the MiSTer clock done
    (files get the right date). Next: saving the battery-backed memory
    (blocks 2 and 3: screen settings, password, prompt).
-6. **Cartridges and cassette** done (common mappers + SCC, .CAS). Next:
-   SRAM mappers (ASCII8/16 with battery RAM), SCC+, cassette sound,
-   saving to tape, printer.
+6. **Cartridges and cassette** done (common mappers, SCC, Sound Cartridge
+   SCC+, .CAS). Next: SRAM mappers (ASCII8/16 with battery RAM), saving to
+   tape, printer.
 7. **Lockstep verification.** I/O write timelines match openMSX 18.0 (see
    above); next: compare with openMSX 22.0, and beyond the first interrupt
    that lands differently.

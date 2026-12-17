@@ -409,7 +409,7 @@ assign cpu_int_n = ~vdp_int;
 wire sel_cart1 = (prim == 2'd1);
 wire sel_cart2 = (prim == 2'd2);
 
-wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd;
+wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd, c1_ram_wr, c2_ram_wr;
 wire [20:0] c1_off, c2_off;
 wire  [7:0] c1_scc_q, c2_scc_q;
 wire signed [10:0] c1_sound, c2_sound;
@@ -430,6 +430,7 @@ cart_slot cart1
 	.wr_s(mem_wr_s),
 	.rd_s(mem_rd_s),
 	.rom_rd(c1_rom_rd),
+	.ram_wr(c1_ram_wr),
 	.rom_off(c1_off),
 	.scc_rd(c1_scc_rd),
 	.scc_q(c1_scc_q),
@@ -453,6 +454,7 @@ cart_slot cart2
 	.wr_s(mem_wr_s),
 	.rd_s(mem_rd_s),
 	.rom_rd(c2_rom_rd),
+	.ram_wr(c2_ram_wr),
 	.rom_off(c2_off),
 	.scc_rd(c2_scc_rd),
 	.scc_q(c2_scc_q),
@@ -489,17 +491,19 @@ cas_player cas
 // SDRAM
 //
 // Port A: cartridge image download (machine in reset), or a CPU read of a
-// cartridge ROM (started at the beginning of the read; done within 9
-// clocks, the CPU takes the data at least 12 clocks after MREQ).
+// cartridge ROM or a CPU access to the Sound Cartridge RAM (started at the
+// beginning of the access; done within 9 clocks, the CPU takes the data at
+// least 12 clocks after MREQ).
 // Port B: cassette image download and playback (the CPU keeps running).
 // Its requests wait for a moment when port A cannot be needed for at least
 // 10 clocks: a memory cycle that started without a cartridge read, or just
 // after a cartridge read was served.
 //----------------------------------------------------------------------------
 wire       cart_rd = mem_rd_s & ((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_rd));
+wire       cart_wr = mem_wr_s & ((sel_cart1 & c1_ram_wr) | (sel_cart2 & c2_ram_wr));
 reg  [7:0] cart_q;
 
-wire       b_safe = reset | (mem_rd_s & ~cart_rd) | mem_wr_s | sdr_ready;
+wire       b_safe = reset | (mem_rd_s & ~cart_rd) | (mem_wr_s & ~cart_wr) | sdr_ready;
 reg        b_pend = 0, b_busy = 0, b_wr;
 reg [20:0] b_addr;
 reg  [7:0] b_din;
@@ -518,8 +522,8 @@ sdram sdram
 	.init(sdram_init),
 	.addr((cart_dl & ~cas_dl) ? {3'b000, cart_dl_slot[0], cart_dl_addr} : {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
 	.rd(~(cart_dl & ~cas_dl) & cart_rd),
-	.wr(cart_dl & ~cas_dl & cart_dl_wr),
-	.din(cart_dl_data),
+	.wr((cart_dl & ~cas_dl) ? cart_dl_wr : cart_wr),
+	.din((cart_dl & ~cas_dl) ? cart_dl_data : cpu_dout),
 	.dout(sdr_q),
 	.ready(sdr_ready),
 	.busy(sdr_busy),

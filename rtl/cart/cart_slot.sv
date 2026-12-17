@@ -1,5 +1,5 @@
 //============================================================================
-//  Cartridge slot: ROM mappers and the Konami SCC
+//  Cartridge slot: ROM mappers, the Konami SCC, the Konami Sound Cartridge
 //
 //  The ROM image lives in SDRAM (at most 2 MB per slot); this module maps CPU
 //  addresses of its slot to an offset in the image. Mapper behaviour follows
@@ -17,6 +17,16 @@
 //  - otherwise count "LD (nnnn),A" to mapper registers and take the mapper
 //    with the most hits (ASCII8 one less; ties go to the later of ASCII8,
 //    ASCII16, generic 8 KB, Konami, Konami SCC)
+//
+//  Sound Cartridge (SCC-I / "SCC+", openMSX MSXSCCPlusCart, subtype
+//  "expanded": 128 KB RAM, used by Snatcher and SD Snatcher): chosen in the
+//  OSD, needs no image. Four 8 KB banks (registers 5000/7000/9000/B000,
+//  value & 0F), mode register at BFFE/BFFF (bit 5: SCC+ mode, bit 4: all
+//  banks RAM, bits 0/1/2: bank 0/1/2 RAM, bank 2 only in SCC+ mode). The SCC
+//  is at 9800-9FFF when bank register 3 & 3F = 3F (SCC mode), the SCC+ at
+//  B800-BFFF when bank register 4 bit 7 is set (SCC+ mode). Banks in RAM
+//  mode take writes; others take bank register and SCC writes. The RAM is
+//  in SDRAM (rom_off, ram_wr) and is not cleared at power-up.
 //============================================================================
 
 module cart_slot
@@ -30,7 +40,7 @@ module cart_slot
 	input             dl_wr,
 	input      [20:0] dl_addr,
 	input       [7:0] dl_data,
-	input       [2:0] force_type,     // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
+	input       [2:0] force_type,     // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB, 7 Sound Cartridge
 
 	// CPU, slot selected
 	input             sel,
@@ -39,16 +49,17 @@ module cart_slot
 	input             wr_s,           // first clock of a memory write
 	input             rd_s,           // first clock of a memory read
 
-	output            rom_rd,         // the address reads the image
+	output            rom_rd,         // the address reads the image (or the Sound Cartridge RAM)
+	output            ram_wr,         // the write goes to the Sound Cartridge RAM at rom_off
 	output     [20:0] rom_off,
 	output            scc_rd,         // the address reads the SCC
 	output      [7:0] scc_q,
 	output signed [10:0] sound,
-	output reg  [2:0] mtype           // T_* below
+	output reg  [3:0] mtype           // T_* below
 );
 
-localparam [2:0] T_NONE = 0, T_PLAIN = 1, T_PAGE2 = 2, T_ASCII8 = 3, T_ASCII16 = 4,
-                 T_KONAMI = 5, T_SCC = 6, T_GEN8 = 7;
+localparam [3:0] T_NONE = 0, T_PLAIN = 1, T_PAGE2 = 2, T_ASCII8 = 3, T_ASCII16 = 4,
+                 T_KONAMI = 5, T_SCC = 6, T_GEN8 = 7, T_SCCP = 8;
 
 //----------------------------------------------------------------------------
 // Download: size, header bytes, mapper register write counts
@@ -102,7 +113,7 @@ end
 wire        ab0 = h0[0] == 8'h41 && h0[1] == 8'h42;
 wire        ab1 = h1[0] == 8'h41 && h1[1] == 8'h42 && size >= 22'h4010;
 
-reg  [2:0] guess;
+reg  [3:0] guess;
 reg [15:0] g, best;
 reg  [7:0] c9;
 always @* begin
@@ -136,6 +147,7 @@ always @(posedge clk)
 		3'd4: mtype <= (size == 0) ? T_NONE : T_KONAMI;
 		3'd5: mtype <= (size == 0) ? T_NONE : T_SCC;
 		3'd6: mtype <= (size == 0) ? T_NONE : T_GEN8;
+		3'd7: mtype <= T_SCCP;
 		default: mtype <= guess;
 	endcase
 
@@ -269,12 +281,39 @@ always @(posedge clk) begin
 end
 
 //----------------------------------------------------------------------------
+// Sound Cartridge: bank registers, mode register
+//----------------------------------------------------------------------------
+reg  [7:0] sp_bank[4];
+reg  [7:0] sp_mode;
+wire [1:0] sp_reg  = a[14:13] - 2'd2;                               // 4000-BFFF -> 0-3
+wire       sp_in   = a[15:14] == 2'b01 || a[15:14] == 2'b10;
+wire [3:0] sp_ram  = sp_mode[4] ? 4'b1111 : {1'b0, sp_mode[5] & sp_mode[2], sp_mode[1], sp_mode[0]};
+wire       sp_scc  = !sp_mode[5] && sp_bank[2][5:0] == 6'h3F && a[15:11] == 5'b10011;   // 9800-9FFF
+wire       sp_sccp =  sp_mode[5] && sp_bank[3][7]            && a[15:11] == 5'b10111;   // B800-BFFF
+wire       sp_mreg = a[15:1] == 15'h5FFF;                                               // BFFE/BFFF
+
+always @(posedge clk) begin
+	if(reset) begin
+		sp_mode <= 0;
+		for(int i = 0; i < 4; i++) sp_bank[i] <= 8'(i);
+	end
+	else if(mtype == T_SCCP && sel && wr_s && sp_in) begin
+		if(sp_mreg) sp_mode <= d;
+		else if(!sp_ram[sp_reg] && a[12:11] == 2'b10) sp_bank[sp_reg] <= d;
+	end
+end
+
+//----------------------------------------------------------------------------
 // Reads
 //----------------------------------------------------------------------------
-wire in_scc = (mtype == T_SCC) && scc_en && a[15:11] == 5'b10011;   // 9800-9FFF
+wire sccp   = (mtype == T_SCCP);
+wire in_scc = sccp ? (sp_scc | sp_sccp) :
+              (mtype == T_SCC) && scc_en && a[15:11] == 5'b10011;   // 9800-9FFF
 
-assign rom_off = {bank[a[15:13]], a[12:0]};
-assign rom_rd  = sel && !in_scc && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
+assign rom_off = sccp ? {4'd0, sp_bank[sp_reg][3:0], a[12:0]} : {bank[a[15:13]], a[12:0]};
+assign rom_rd  = sccp ? (sel && !in_scc && sp_in) :
+                 sel && !in_scc && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
+assign ram_wr  = sccp && sel && sp_in && !sp_mreg && sp_ram[sp_reg];
 assign scc_rd  = sel && in_scc;
 
 scc scc
@@ -282,7 +321,8 @@ scc scc
 	.clk(clk),
 	.reset(reset),
 	.ce(ce_3m58),
-	.wr(sel & wr_s & in_scc),
+	.mode(!sccp ? 2'd0 : sp_mode[5] ? 2'd2 : 2'd1),
+	.wr(sel & wr_s & in_scc & ~(sccp & (sp_mreg | sp_ram[sp_reg]))),
 	.rd(sel & rd_s & in_scc),
 	.addr(a[7:0]),
 	.din(d),

@@ -20,7 +20,8 @@
 // --cart1, --cart2  ROM image in cartridge slot 1 / 2 (loaded into SDRAM)
 // --cas     .CAS image in the cassette player (loaded before reset)
 // --cart1-type, --cart2-type  mapper: 0 auto (default), 1 plain, 2 ASCII8,
-//           3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
+//           3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB, 7 Sound
+//           Cartridge (SCC+, needs no image)
 
 #include <cstdio>
 #include <cstdint>
@@ -204,8 +205,12 @@ int main(int argc, char** argv) {
         tick();
     }
     top->rom_wr = 0;
-    for (int s = 0; s < 2; s++)
+    for (int s = 0; s < 2; s++) {
         if (!cart_path[s].empty() && !load_cart(s + 1, cart_path[s], cart_type[s])) return 2;
+        if (cart_path[s].empty()) {                     // a type without an image (7: Sound Cartridge)
+            if (s == 0) top->cart1_type = cart_type[s]; else top->cart2_type = cart_type[s];
+        }
+    }
     if (!cas_path.empty() && !load_cart(3, cas_path, 0)) return 2;
     for (int i = 0; i < 200; i++) tick();
     top->rtc[2] = 1;
