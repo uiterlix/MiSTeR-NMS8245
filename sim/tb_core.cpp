@@ -489,7 +489,7 @@ static void test_cart() {
     wr(0x9880, 0x00); wr(0x9881, 0x01);    // period 256
     wr(0x988A, 15); wr(0x988F, 0x01);      // volume 15, channel 1 on
     ticks(300 * 6);
-    check("SCC channel 1 sounds: 0x7F*15/16 * 20", (int16_t)top->audio - base, 119 * 20);
+    check("SCC channel 1 sounds: (0x7F*15 >> 4) * 281/16", (int16_t)top->audio - base, 119 * 281 / 16);
     wr(0x988F, 0x00);
     ticks(300 * 6);
     check("... and is silent when disabled", (int16_t)top->audio - base, 0);
@@ -590,9 +590,9 @@ int main(int argc, char** argv) {
         check("R7 direction bits: A input, B output", psg_r(7), 0xBF);
         int16_t base = (int16_t)top->audio;
         psg_w(8, 15); ticks(4);
-        check("A: tone/noise off, volume 15 = full scale x5/4", (int16_t)top->audio - base, 5118);
+        check("A: tone/noise off, volume 15 = full scale 4095 x 41/32", (int16_t)top->audio - base, 5246);
         psg_w(8, 1); ticks(4);
-        check("A: volume 1 = level 3 (1.5 dB steps)", (int16_t)top->audio - base, 32 + 8);
+        check("A: volume 1 = level 3 (1.5 dB steps)", (int16_t)top->audio - base, 32 * 41 / 32);
         // tone period 4: the output toggles every 4 steps = 64 CPU clocks = 384 clocks
         psg_w(8, 15); psg_w(0, 4); psg_w(7, 0xBE);
         int last = (int16_t)top->audio, t = 0, edges = 0, first = 0, period = 0;
@@ -607,8 +607,8 @@ int main(int argc, char** argv) {
         psg_w(7, 0xBF); psg_w(11, 1); psg_w(12, 0); psg_w(8, 0x10); psg_w(13, 0x0D);
         int lv0 = (int16_t)top->audio - base;
         ticks(96 * 16 * 6);
-        check("envelope 0Dh starts at level 0 (or 1 after one step)", lv0 <= 28, 1);
-        check("... and holds at the top", (int16_t)top->audio - base, 5118);
+        check("envelope 0Dh starts at level 0 (or 1 after one step)", lv0 <= 23 * 41 / 32, 1);
+        check("... and holds at the top", (int16_t)top->audio - base, 5246);
         psg_w(13, 0x00);
         ticks(40 * 16 * 6);
         check("envelope 00h decays to 0 and holds", (int16_t)top->audio - base, 0);
@@ -642,7 +642,10 @@ int main(int argc, char** argv) {
     press_key(0x05, false, false); press_key(0x2E, false, false);
     press_key(0x12, false, false); press_key(0x16, false, false);
     out(0xAA, 0x52);
+    int16_t click0 = (int16_t)top->audio;
     out(0xAB, 0x0F);                       // set bit 7 of port C (key click)
+    ticks(4);
+    check("key click level (openMSX: 0.4845 x 8192)", (int16_t)top->audio - click0, 3969);
     check("PPI bit set/reset", in(0xAA), 0xD2);
 
     printf("Mouse on port 1\n");

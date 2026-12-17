@@ -581,13 +581,14 @@ end
 //----------------------------------------------------------------------------
 // Audio: PSG + key click
 //----------------------------------------------------------------------------
-// Signed mix: PSG channel peak = SCC channel peak (as in openMSX, where
-// both give 1.0 at full volume); clamped for two SCC cartridges at once.
-// PSG channel full scale 4095 x 5/4 = 5119 (SCC channel: 255 x 20 = 5100).
-wire [13:0] psg_sum = psg_a + psg_b + psg_c;
-wire signed [18:0] mix = $signed({5'd0, psg_sum}) + $signed({7'd0, psg_sum[13:2]})          // x5/4
-                       + (key_click ? 19'sd2048 : 19'sd0)
-                       + (19'(c1_sound) + 19'(c2_sound)) * 19'sd20;
+// Levels as in openMSX for this machine, with openMSX's 1.0 = 8192:
+//   PSG channel (volume 21000/32767): full scale 4095 x 41/32 = 5246
+//   key click (PPI volume 16000, 8-bit DAC 80h -> FFh): 3969
+//   SCC channel (ROM cartridge volume 9000, x 1/128): (wave x vol >> 4) x 281/16
+wire        [13:0] psg_sum = psg_a + psg_b + psg_c;
+wire signed [18:0] psg_mix = $signed({5'd0, psg_sum} * 19'sd41) >>> 5;
+wire signed [18:0] scc_mix = ((19'(c1_sound) + 19'(c2_sound)) * 19'sd281) >>> 4;
+wire signed [18:0] mix     = psg_mix + (key_click ? 19'sd3969 : 19'sd0) + scc_mix;
 assign audio = (mix > 19'sd32767) ? 16'h7FFF : (mix < -19'sd32768) ? 16'h8000 : mix[15:0];
 
 endmodule

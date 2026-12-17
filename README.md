@@ -269,8 +269,13 @@ without its software database:
 
 Games that openMSX only recognises from its database may need the mapper
 set in the OSD. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
-after openMSX `SCC.cc`). PSG and SCC channels have about the same full-scale
-level (PSG 4095 x 5/4, SCC 255 x 20).
+after openMSX `SCC.cc`).
+
+Sound levels are openMSX's for this machine and a ROM cartridge: PSG
+channel 21000, key click 16000 (an 8-bit DAC stepping from 80h to FFh), SCC
+9000 (x 1/128); with openMSX's 1.0 at 8192, a PSG channel peaks at 5246,
+the click at 3969 and an SCC channel at 2090. The MiSTer framework removes
+DC, as openMSX's mixer does.
 
 `tools/mkcart_test.py` writes a small ASCII8 test cartridge; booting it gives
 the same screen as openMSX.
