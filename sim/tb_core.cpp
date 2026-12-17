@@ -18,6 +18,7 @@
 
 static Vnms8245_core* top;
 static SdImage<Vnms8245_core> sd;
+static SdImage<Vnms8245_core, SavPort> sav;     // cartridge save file (block device 0)
 static SdramModel<Vnms8245_core> sdr;
 static uint64_t cycles = 0;
 static int failures = 0;
@@ -34,6 +35,7 @@ static void tick() {
     top->clk = 1; top->eval();
     cycles++;
     sd.step(top);
+    sav.step(top);                  // after sd: it does not clear the shared sd_buff_wr
     sdr.step(top);
     if (top->ce_pix) {
         if (!top->vga_hblank && !top->vga_vblank && fx < FW && fy < FH) {
@@ -540,7 +542,115 @@ static void test_cart() {
     top->cart2_type = 0;
 }
 
+// Main mounts the .sav file right after a cartridge download, the machine
+// still in reset; the top level keeps it in reset while sav_busy
+static void mount_sav(const std::vector<uint8_t>& d, int slot) {
+    sav.data = d;
+    top->sav_slot = slot - 1;
+    top->reset = 1;
+    sav.mount();
+    ticks(4);
+    int n = 0;
+    while (top->sav_busy && n < 5000000) { tick(); n++; }
+    top->reset = 0;
+    ticks(10);
+}
+static void pulse_save() {
+    top->sav_save = 1; tick(); top->sav_save = 0;
+}
+// port B only gets SDRAM during CPU memory cycles that need no cartridge:
+// keep reading the BIOS like a running Z80
+static void wait_writes(uint64_t n) {
+    for (int i = 0; i < 400000 && sav.writes < n; i++) rd12(0x0000);
+    for (int i = 0; i < 300; i++) rd12(0x0000);   // the last block's transfer
+}
+
+static void test_sram() {
+    printf("Cartridge SRAM: ASCII8 + 8 KB SRAM, 128 KB ROM in slot 1, save file present\n");
+    auto rom = make_img(0x20000);
+    std::vector<uint8_t> file(0x2000);
+    for (int i = 0; i < 0x2000; i++) file[i] = (uint8_t)(i * 7 + 3);
+    load_cart(1, rom, 8);
+    mount_sav(file, 1);
+    check("loaded, held in reset meanwhile; SRAM available", top->sav_avail, 1);
+    out(0xA8, 0x55);
+    wr(0x7000, 0x10);                       // SRAM bit = 16 blocks of 8 KB
+    check("7000=10h: 8000 reads SRAM 0000", rd12(0x8000), file[0]);
+    check("... 9FFF reads SRAM 1FFF", rd12(0x9FFF), file[0x1FFF]);
+    wr(0x6000, 0x10);
+    check("6000=10h: 4000 reads SRAM too", rd12(0x4123), file[0x123]);
+    wr(0x4123, 0x99);
+    check("... but takes no writes there", rd12(0x4123), file[0x123]);
+    wr(0x8010, 0x5A);
+    check("8010 written", rd12(0x8010), 0x5A);
+    check("... seen at 4010 too", rd12(0x4010), 0x5A);
+    wr(0x7000, 3);
+    check("7000=3: 8000 = ROM block 3 again", rd12(0x8000), at(rom, 3, 0x8000));
+    wr(0x8010, 0x11);                       // ROM: no effect
+    wr(0x7000, 0x13);
+    check("7000=13h: SRAM (bit 4 set)", rd12(0x8010), 0x5A);
+    uint64_t w0 = sav.writes;
+    out(0xA8, 0x00);
+    pulse_save();
+    wait_writes(w0 + 16);
+    check("save: 16 blocks written", (unsigned)(sav.writes - w0), 16);
+    check("... file byte 0010 = 5A", sav.data[0x10], 0x5A);
+    check("... file byte 0011 kept", sav.data[0x11], file[0x11]);
+    w0 = sav.writes;
+    out(0xA8, 0x00);
+    pulse_save(); for (int i = 0; i < 20000; i++) rd12(0x0000);
+    check("save again without changes: nothing written", (unsigned)(sav.writes - w0), 0);
+
+    printf("Cartridge SRAM: ASCII16 + 2 KB SRAM in slot 2, no save file yet\n");
+    sav.grow = true;
+    load_cart(2, make_img(0x20000), 13);
+    mount_sav({}, 2);
+    check("SRAM available", top->sav_avail, 1);
+    out(0xA8, 0xAA);
+    wr(0x7000, 0x10);
+    check("7000=10h: 8000 reads SRAM, blank (0)", rd12(0x8000), 0x00);
+    wr(0x8001, 0x42);
+    check("8001 written", rd12(0x8001), 0x42);
+    check("... mirrored every 2 KB (8801)", rd12(0x8801), 0x42);
+    check("... (BFFF = 07FF)", rd12(0xBFFF), 0x00);
+    wr(0x6000, 0x10);
+    check("6000=10h: 4001 reads SRAM", rd12(0x4001), 0x42);
+    wr(0x4002, 0x77);
+    check("... no writes in 4000-7FFF", rd12(0x4002), 0x00);
+    out(0xA8, 0x55);
+    wr(0x7000, 0x10);
+    check("slot 1's SRAM is separate (8010)", rd12(0x8010), 0x5A);
+    out(0xA8, 0x00);
+    w0 = sav.writes;
+    pulse_save();
+    wait_writes(w0 + 4);
+    check("save: 4 blocks, file created (2 KB)", (unsigned)sav.data.size(), 0x800);
+    check("... byte 0001 = 42", sav.data[1], 0x42);
+
+    printf("Cartridge SRAM: Koei 32 KB SRAM, 256 KB ROM\n");
+    load_cart(2, make_img(0x40000), 11);
+    mount_sav({}, 2);
+    out(0xA8, 0xAA);
+    wr(0x6000, 0x22);                       // SRAM bit 20h (32 blocks), block 2
+    wr(0x4000, 0x77);
+    check("Koei: 4000 takes SRAM writes", rd12(0x4000), 0x77);
+    wr(0x7000, 0x22);
+    check("block 2 at 8000 too", rd12(0x8000), 0x77);
+    wr(0x7000, 0x21);
+    check("block 1 differs", rd12(0x8000), 0x00);
+    out(0xA8, 0x00);
+    w0 = sav.writes;
+    pulse_save();
+    wait_writes(w0 + 64);
+    check("save: 32 KB file", (unsigned)sav.data.size(), 0x8000);
+    check("... block 2 byte 0 = 77", sav.data[0x4000], 0x77);
+    out(0xA8, 0x00);
+    sav.grow = false;
+    top->cart1_type = 0; top->cart2_type = 0;
+}
+
 int main(int argc, char** argv) {
+    sav.clear_shared = false;
     Verilated::commandArgs(argc, argv);
     top = new Vnms8245_core;
 
@@ -1131,6 +1241,7 @@ int main(int argc, char** argv) {
 
     test_fdc();
     test_cart();
+    test_sram();
 
     printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     delete top;

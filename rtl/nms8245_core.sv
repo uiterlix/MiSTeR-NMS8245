@@ -98,8 +98,24 @@ module nms8245_core
 	input  [20:0] cart_dl_addr,
 	input   [7:0] cart_dl_data,
 	output        cart_dl_wait,
-	input   [2:0] cart1_type,      // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB
-	input   [2:0] cart2_type,
+	input   [3:0] cart1_type,      // see cart_slot force_type
+	input   [3:0] cart2_type,
+
+	// Cartridge SRAM save file (hps_io block device 0, mounted by Main after
+	// a cartridge load); sd_buff_addr/dout/wr are shared with the disk
+	input         sav_slot,        // the cartridge the save file belongs to (0: slot 1)
+	input         sav_mounted,
+	input         sav_readonly,
+	input         sav_load,        // reload the SRAM from the file
+	input         sav_save,        // write the SRAM to the file if it changed
+	output        sav_busy,        // loading: hold the machine in reset
+	output        sav_avail,       // a save file is mounted and the cartridge has SRAM
+	output [31:0] sav_lba,
+	output  [5:0] sav_blk_cnt,
+	output        sav_rd,
+	output        sav_wr,
+	input         sav_ack,
+	output  [7:0] sav_buff_din,
 	input         cas_rewind,
 	output        cas_active,      // tape moving
 
@@ -409,7 +425,8 @@ assign cpu_int_n = ~vdp_int;
 wire sel_cart1 = (prim == 2'd1);
 wire sel_cart2 = (prim == 2'd2);
 
-wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd, c1_ram_wr, c2_ram_wr;
+wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd, c1_ram_wr, c2_ram_wr, c1_sram, c2_sram;
+wire  [6:0] c1_sblk, c2_sblk;
 wire [20:0] c1_off, c2_off;
 wire  [7:0] c1_scc_q, c2_scc_q;
 wire signed [10:0] c1_sound, c2_sound;
@@ -432,6 +449,8 @@ cart_slot cart1
 	.rom_rd(c1_rom_rd),
 	.ram_wr(c1_ram_wr),
 	.rom_off(c1_off),
+	.sram(c1_sram),
+	.sram_blocks(c1_sblk),
 	.scc_rd(c1_scc_rd),
 	.scc_q(c1_scc_q),
 	.sound(c1_sound),
@@ -456,6 +475,8 @@ cart_slot cart2
 	.rom_rd(c2_rom_rd),
 	.ram_wr(c2_ram_wr),
 	.rom_off(c2_off),
+	.sram(c2_sram),
+	.sram_blocks(c2_sblk),
 	.scc_rd(c2_scc_rd),
 	.scc_q(c2_scc_q),
 	.sound(c2_sound),
@@ -466,6 +487,8 @@ cart_slot cart2
 // Cassette (.CAS image in SDRAM at 4 MB)
 //----------------------------------------------------------------------------
 wire        sdr_ready, sdr_busy, sdr_ready_b;
+reg         b_sav = 0;            // the port B access in progress is the SRAM save engine's
+wire        sav_have;
 wire  [7:0] sdr_q;
 wire        cas_dl = cart_dl & (cart_dl_slot == 2'd2);
 wire        cas_rd_req, cas_bit;
@@ -481,7 +504,7 @@ cas_player cas
 	.motor(~cas_motor_n),
 	.rd_req(cas_rd_req),
 	.rd_addr(cas_rd_addr),
-	.rd_ready(sdr_ready_b),
+	.rd_ready(sdr_ready_b & ~b_sav),
 	.rd_data(sdr_q),
 	.cas_bit(cas_bit),
 	.active(cas_active)
@@ -507,30 +530,76 @@ wire       b_safe = reset | (mem_rd_s & ~cart_rd) | (mem_wr_s & ~cart_wr) | sdr_
 reg        b_pend = 0, b_busy = 0, b_wr;
 reg [20:0] b_addr;
 reg  [7:0] b_din;
-wire       b_go = b_pend & ~b_busy & b_safe;
+reg        s_pend = 0, s_wr;
+reg [14:0] s_addr;
+reg  [7:0] s_din;
+wire       b_go   = b_pend & ~b_busy & b_safe;            // cassette first
+wire       s_go   = s_pend & ~b_pend & ~b_busy & b_safe;  // then the SRAM save engine
+wire       sv_req, sv_we;
+wire [14:0] sv_addr;
+wire  [7:0] sv_din;
 
 always @(posedge clk) begin
 	if(cas_rd_req) begin b_pend <= 1; b_wr <= 0; b_addr <= cas_rd_addr; end
 	if(cas_dl & cart_dl_wr) begin b_pend <= 1; b_wr <= 1; b_addr <= cart_dl_addr; b_din <= cart_dl_data; end
-	if(b_go) begin b_pend <= 0; b_busy <= 1; end
+	if(sv_req) begin s_pend <= 1; s_wr <= sv_we; s_addr <= sv_addr; s_din <= sv_din; end
+	if(b_go) begin b_pend <= 0; b_busy <= 1; b_sav <= 0; end
+	if(s_go) begin s_pend <= 0; b_busy <= 1; b_sav <= 1; end
 	if(sdr_ready_b) b_busy <= 0;
 end
+
+//----------------------------------------------------------------------------
+// Cartridge SRAM: in SDRAM at 6 MB (slot 1) and 7 MB (slot 2), at most 32 KB
+//----------------------------------------------------------------------------
+wire c_sram = sel_cart2 ? c2_sram : c1_sram;
+
+sram_save sram_save
+(
+	.clk(clk),
+	.mounted(sav_mounted),
+	.readonly(sav_readonly),
+	.img_size(img_size),
+	.load_req(sav_load),
+	.save_req(sav_save),
+	.written(cart_wr & c_sram & (sav_slot ? sel_cart2 : sel_cart1)),
+	.blocks(sav_slot ? c2_sblk : c1_sblk),
+	.busy_load(sav_busy),
+	.have(sav_have),
+	.sd_lba(sav_lba),
+	.sd_blk_cnt(sav_blk_cnt),
+	.sd_rd(sav_rd),
+	.sd_wr(sav_wr),
+	.sd_ack(sav_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_wr(sd_buff_wr),
+	.sd_buff_din(sav_buff_din),
+	.req(sv_req),
+	.we(sv_we),
+	.addr(sv_addr),
+	.din(sv_din),
+	.ready(sdr_ready_b & b_sav),
+	.q(sdr_q)
+);
+assign sav_avail = sav_have & ((sav_slot ? c2_sblk : c1_sblk) != 0);
 
 sdram sdram
 (
 	.clk(clk),
 	.init(sdram_init),
-	.addr((cart_dl & ~cas_dl) ? {3'b000, cart_dl_slot[0], cart_dl_addr} : {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
+	.addr((cart_dl & ~cas_dl) ? {3'b000, cart_dl_slot[0], cart_dl_addr} :
+	      c_sram ? {4'b0011, sel_cart2, 5'd0, sel_cart2 ? c2_off[14:0] : c1_off[14:0]} :
+	               {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
 	.rd(~(cart_dl & ~cas_dl) & cart_rd),
 	.wr((cart_dl & ~cas_dl) ? cart_dl_wr : cart_wr),
 	.din((cart_dl & ~cas_dl) ? cart_dl_data : cpu_dout),
 	.dout(sdr_q),
 	.ready(sdr_ready),
 	.busy(sdr_busy),
-	.addr_b({4'b0010, b_addr}),
-	.rd_b(b_go & ~b_wr),
-	.wr_b(b_go & b_wr),
-	.din_b(b_din),
+	.addr_b(s_go ? {4'b0011, sav_slot, 5'd0, s_addr} : {4'b0010, b_addr}),
+	.rd_b((b_go & ~b_wr) | (s_go & ~s_wr)),
+	.wr_b((b_go & b_wr) | (s_go & s_wr)),
+	.din_b(s_go ? s_din : b_din),
 	.ready_b(sdr_ready_b),
 	.SDRAM_A(SDRAM_A),
 	.SDRAM_BA(SDRAM_BA),

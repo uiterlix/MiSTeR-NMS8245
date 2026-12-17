@@ -5,14 +5,42 @@
 // two clocks after the address changes).
 //
 // Call step(top) once per clock, after the rising edge.
+//
+// P picks the device's own signals (DiskPort: sd_*, img_mounted; SavPort:
+// the cartridge save file, sav_*). sd_buff_addr/dout/wr and img_size are
+// shared like in hps_io: step the device with clear_shared = true first.
+// grow: writes past the end extend the image (a MiSTer .sav file).
 #pragma once
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
 
-template <typename T>
+struct DiskPort {
+    template <typename T> static auto& mounted(T* t)  { return t->img_mounted; }
+    template <typename T> static auto& readonly(T* t) { return t->img_readonly; }
+    template <typename T> static auto& lba(T* t)      { return t->sd_lba; }
+    template <typename T> static auto& blk_cnt(T* t)  { return t->sd_blk_cnt; }
+    template <typename T> static auto& rd(T* t)       { return t->sd_rd; }
+    template <typename T> static auto& wr(T* t)       { return t->sd_wr; }
+    template <typename T> static auto& ack(T* t)      { return t->sd_ack; }
+    template <typename T> static auto& din(T* t)      { return t->sd_buff_din; }
+};
+struct SavPort {
+    template <typename T> static auto& mounted(T* t)  { return t->sav_mounted; }
+    template <typename T> static auto& readonly(T* t) { return t->sav_readonly; }
+    template <typename T> static auto& lba(T* t)      { return t->sav_lba; }
+    template <typename T> static auto& blk_cnt(T* t)  { return t->sav_blk_cnt; }
+    template <typename T> static auto& rd(T* t)       { return t->sav_rd; }
+    template <typename T> static auto& wr(T* t)       { return t->sav_wr; }
+    template <typename T> static auto& ack(T* t)      { return t->sav_ack; }
+    template <typename T> static auto& din(T* t)      { return t->sav_buff_din; }
+};
+
+template <typename T, typename P = DiskPort>
 struct SdImage {
+    bool clear_shared = true;
+    bool grow = false;
     std::vector<uint8_t> data;
     bool readonly = false;
     int latency = 200;          // clocks from request to sd_ack
@@ -46,28 +74,28 @@ struct SdImage {
     void mount() { mount_pulse = 2; }
 
     void step(T* top) {
-        top->img_mounted = 0;
+        P::mounted(top) = 0;
         if (mount_pulse) {
             if (--mount_pulse == 0) {
-                top->img_mounted = 1;
+                P::mounted(top) = 1;
                 top->img_size = data.size();
-                top->img_readonly = readonly;
+                P::readonly(top) = readonly;
             }
         }
-        top->sd_buff_wr = 0;
+        if (clear_shared) top->sd_buff_wr = 0;
         switch (st) {
         case IDLE:
-            if (top->sd_rd || top->sd_wr) {
-                wr = top->sd_wr;
-                lba = top->sd_lba;
-                n = (top->sd_blk_cnt + 1) * 512;
+            if (P::rd(top) || P::wr(top)) {
+                wr = P::wr(top);
+                lba = P::lba(top);
+                n = (P::blk_cnt(top) + 1) * 512;
                 wait = latency;
                 st = WAIT;
             }
             break;
         case WAIT:
             if (--wait <= 0) {
-                top->sd_ack = 1;
+                P::ack(top) = 1;
                 top->sd_buff_addr = 0;
                 i = 0; phase = 0;
                 st = XFER;
@@ -86,7 +114,8 @@ struct SdImage {
                 if (phase == 0) top->sd_buff_addr = i;
                 if (phase == 2) {
                     size_t off = (size_t)lba * 512 + i;
-                    if (off < data.size() && !readonly) data[off] = top->sd_buff_din;
+                    if (grow && off >= data.size() && !readonly) data.resize(off + 1, 0);
+                    if (off < data.size() && !readonly) data[off] = P::din(top);
                 }
             }
             if (++phase == byte_clocks) {
@@ -95,7 +124,7 @@ struct SdImage {
             }
             break;
         case DONE:
-            top->sd_ack = 0;
+            P::ack(top) = 0;
             st = IDLE;
             break;
         }

@@ -193,12 +193,15 @@ assign AUDIO_MIX = 0;
 localparam CONF_STR = {
 	"MSX-PHILIPS-NMS8245;;",
 	"F1,ROMBIN,Load System ROM;",
-	"S0,DSK,Mount Drive A:;",
+	"S1,DSK,Mount Drive A:;",
 	"-;",
-	"F2,ROMMX1MX2,Load Cartridge 1;",
-	"O46,Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+;",
-	"F3,ROMMX1MX2,Load Cartridge 2;",
-	"O79,Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+;",
+	"FS2,ROMMX1MX2,Load Cartridge 1;",
+	"O[17:14],Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM;",
+	"FS3,ROMMX1MX2,Load Cartridge 2;",
+	"O[21:18],Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM;",
+	"D0R[22],Save SRAM;",
+	"D0R[23],Reload SRAM;",
+	"D0O[24],Autosave SRAM,On,Off;",
 	"-;",
 	"F4,CAS,Load Cassette;",
 	"TA,Rewind Cassette;",
@@ -232,6 +235,7 @@ pll pll
 //////////////////   HPS I/O   ///////////////////
 
 wire [31:0] status;
+wire        sav_busy, sav_avail;
 wire  [1:0] buttons;
 wire        forced_scandoubler;
 wire [21:0] gamma_bus;
@@ -240,15 +244,15 @@ wire [15:0] joy_A, joy_B;
 wire [64:0] rtc;
 wire [24:0] ps2_mouse;
 
-wire        img_mounted;
+wire  [1:0] img_mounted;
 wire        img_readonly;
 wire [63:0] img_size;
-wire [31:0] sd_lba[1];
-wire  [5:0] sd_blk_cnt[1];
-wire        sd_rd, sd_wr, sd_ack;
+wire [31:0] sd_lba[2];
+wire  [5:0] sd_blk_cnt[2];
+wire  [1:0] sd_rd, sd_wr, sd_ack;
 wire [13:0] sd_buff_addr;
 wire  [7:0] sd_buff_dout;
-wire  [7:0] sd_buff_din[1];
+wire  [7:0] sd_buff_din[2];
 wire        sd_buff_wr;
 
 wire        ioctl_download;
@@ -258,13 +262,14 @@ wire [26:0] ioctl_addr;
 wire  [7:0] ioctl_dout;
 wire        cart_dl_wait;
 
-hps_io #(.CONF_STR(CONF_STR)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
 
 	.buttons(buttons),
 	.status(status),
+	.status_menumask({15'd0, ~sav_avail}),
 	.forced_scandoubler(forced_scandoubler),
 	.gamma_bus(gamma_bus),
 
@@ -310,7 +315,18 @@ always @(posedge clk_sys) if(rom_download) rom_loaded <= 1;
 wire cart_download = ioctl_download && (ioctl_index[5:0] == 6'd2 || ioctl_index[5:0] == 6'd3);
 wire cas_download  = ioctl_download && (ioctl_index[5:0] == 6'd4);
 
-wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded | cart_download;
+wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded | cart_download | sav_busy;
+
+// Cartridge SRAM: Main mounts saves/MSX-PHILIPS-NMS8245/<rom>.sav as block
+// device 0 after loading a cartridge ("FS"); it belongs to the cartridge
+// loaded last. Saved with the OSD entry, or when the OSD opens (Autosave).
+reg sav_slot = 0;
+always @(posedge clk_sys) if(cart_download) sav_slot <= (ioctl_index[5:0] == 6'd3);
+
+reg  osd_d, save_d, load_d;
+always @(posedge clk_sys) begin osd_d <= OSD_STATUS; save_d <= status[22]; load_d <= status[23]; end
+wire sav_save = (status[22] & ~save_d) | (~status[24] & OSD_STATUS & ~osd_d);
+wire sav_load = status[23] & ~load_d;
 
 //////////////////   MACHINE   ///////////////////
 
@@ -386,18 +402,32 @@ nms8245_core core
 	.ps2_mouse(ps2_mouse),
 	.mouse_port(status[12:11]),
 
-	.img_mounted(img_mounted),
+	.img_mounted(img_mounted[1]),        // drive A: block device 1
 	.img_readonly(img_readonly),
 	.img_size(img_size),
-	.sd_lba(sd_lba[0]),
-	.sd_blk_cnt(sd_blk_cnt[0]),
-	.sd_rd(sd_rd),
-	.sd_wr(sd_wr),
-	.sd_ack(sd_ack),
+	.sd_lba(sd_lba[1]),
+	.sd_blk_cnt(sd_blk_cnt[1]),
+	.sd_rd(sd_rd[1]),
+	.sd_wr(sd_wr[1]),
+	.sd_ack(sd_ack[1]),
 	.sd_buff_addr(sd_buff_addr),
 	.sd_buff_dout(sd_buff_dout),
-	.sd_buff_din(sd_buff_din[0]),
+	.sd_buff_din(sd_buff_din[1]),
 	.sd_buff_wr(sd_buff_wr),
+
+	.sav_slot(sav_slot),                // cartridge save file: block device 0
+	.sav_mounted(img_mounted[0]),
+	.sav_readonly(img_readonly),
+	.sav_load(sav_load),
+	.sav_save(sav_save),
+	.sav_busy(sav_busy),
+	.sav_avail(sav_avail),
+	.sav_lba(sd_lba[0]),
+	.sav_blk_cnt(sd_blk_cnt[0]),
+	.sav_rd(sd_rd[0]),
+	.sav_wr(sd_wr[0]),
+	.sav_ack(sd_ack[0]),
+	.sav_buff_din(sd_buff_din[0]),
 
 	.ce_pix(ce_pix_sys),
 	.vga_r(r),
@@ -419,8 +449,8 @@ nms8245_core core
 	.cart_dl_addr(ioctl_addr[20:0]),
 	.cart_dl_data(ioctl_dout),
 	.cart_dl_wait(cart_dl_wait),
-	.cart1_type(status[6:4]),
-	.cart2_type(status[9:7]),
+	.cart1_type(status[17:14]),
+	.cart2_type(status[21:18]),
 	.cas_rewind(status[10]),
 	.cas_active(cas_active),
 

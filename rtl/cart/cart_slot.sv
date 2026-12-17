@@ -27,6 +27,18 @@
 //  B800-BFFF when bank register 4 bit 7 is set (SCC+ mode). Banks in RAM
 //  mode take writes; others take bank register and SCC writes. The RAM is
 //  in SDRAM (rom_off, ram_wr) and is not cleared at power-up.
+//
+//  Battery-backed SRAM (openMSX RomAscii8_8, RomAscii16_2; chosen in the
+//  OSD, openMSX finds them in its software database):
+//  - ASCII8 with 8 KB / 2 KB SRAM, Koei 8 KB / 32 KB, Wizardry: a bank
+//    value with the SRAM bit set (Wizardry 80h, the others the number of
+//    8 KB ROM blocks) maps SRAM block value & (blocks - 1) into the page.
+//    It reads in every page; it takes writes in 8000-BFFF (Koei also
+//    4000-5FFF).
+//  - ASCII16 with 2 KB / 8 KB SRAM: bank value 10h maps the SRAM, mirrored,
+//    into the 16 KB page; writes only in 8000-BFFF.
+//  The SRAM is in SDRAM too (sram = 1: rom_off is the SRAM offset); the
+//  top level loads and saves it as a MiSTer .sav file (sram_blocks).
 //============================================================================
 
 module cart_slot
@@ -40,7 +52,10 @@ module cart_slot
 	input             dl_wr,
 	input      [20:0] dl_addr,
 	input       [7:0] dl_data,
-	input       [2:0] force_type,     // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB, 7 Sound Cartridge
+	input       [3:0] force_type,     // 0 auto, 1 plain, 2 ASCII8, 3 ASCII16, 4 Konami, 5 Konami SCC,
+	                                  // 6 generic 8 KB, 7 Sound Cartridge, 8 ASCII8 8 KB SRAM,
+	                                  // 9 ASCII8 2 KB SRAM, 10 Koei 8 KB, 11 Koei 32 KB, 12 Wizardry,
+	                                  // 13 ASCII16 2 KB SRAM, 14 ASCII16 8 KB SRAM
 
 	// CPU, slot selected
 	input             sel,
@@ -50,8 +65,10 @@ module cart_slot
 	input             rd_s,           // first clock of a memory read
 
 	output            rom_rd,         // the address reads the image (or the Sound Cartridge RAM)
-	output            ram_wr,         // the write goes to the Sound Cartridge RAM at rom_off
+	output            ram_wr,         // the write goes to the Sound Cartridge RAM or the SRAM at rom_off
 	output     [20:0] rom_off,
+	output            sram,           // rom_rd / ram_wr are for the SRAM (rom_off[14:0])
+	output reg  [6:0] sram_blocks,    // SRAM size in 512-byte blocks (0: none)
 	output            scc_rd,         // the address reads the SCC
 	output      [7:0] scc_q,
 	output signed [10:0] sound,
@@ -59,7 +76,9 @@ module cart_slot
 );
 
 localparam [3:0] T_NONE = 0, T_PLAIN = 1, T_PAGE2 = 2, T_ASCII8 = 3, T_ASCII16 = 4,
-                 T_KONAMI = 5, T_SCC = 6, T_GEN8 = 7, T_SCCP = 8;
+                 T_KONAMI = 5, T_SCC = 6, T_GEN8 = 7, T_SCCP = 8,
+                 T_A8S8 = 9, T_A8S2 = 10, T_KOEI8 = 11, T_KOEI32 = 12, T_WIZ = 13,
+                 T_A16S2 = 14, T_A16S8 = 15;
 
 //----------------------------------------------------------------------------
 // Download: size, header bytes, mapper register write counts
@@ -141,15 +160,29 @@ end
 
 always @(posedge clk)
 	if(reset) case(force_type)
-		3'd1: mtype <= (size == 0) ? T_NONE : T_PLAIN;
-		3'd2: mtype <= (size == 0) ? T_NONE : T_ASCII8;
-		3'd3: mtype <= (size == 0) ? T_NONE : T_ASCII16;
-		3'd4: mtype <= (size == 0) ? T_NONE : T_KONAMI;
-		3'd5: mtype <= (size == 0) ? T_NONE : T_SCC;
-		3'd6: mtype <= (size == 0) ? T_NONE : T_GEN8;
-		3'd7: mtype <= T_SCCP;
-		default: mtype <= guess;
+		4'd0:  mtype <= guess;
+		4'd7:  mtype <= T_SCCP;
+		4'd1:  mtype <= (size == 0) ? T_NONE : T_PLAIN;
+		4'd2:  mtype <= (size == 0) ? T_NONE : T_ASCII8;
+		4'd3:  mtype <= (size == 0) ? T_NONE : T_ASCII16;
+		4'd4:  mtype <= (size == 0) ? T_NONE : T_KONAMI;
+		4'd5:  mtype <= (size == 0) ? T_NONE : T_SCC;
+		4'd6:  mtype <= (size == 0) ? T_NONE : T_GEN8;
+		default: mtype <= (size == 0) ? T_NONE : 4'(force_type + 4'd1);   // 8-14 -> T_A8S8..T_A16S8
 	endcase
+
+always @*
+	case(mtype)
+		T_A8S2, T_A16S2:          sram_blocks = 7'd4;
+		T_A8S8, T_KOEI8, T_WIZ,
+		T_A16S8:                  sram_blocks = 7'd16;
+		T_KOEI32:                 sram_blocks = 7'd64;
+		default:                  sram_blocks = 7'd0;
+	endcase
+
+wire a8f  = mtype == T_ASCII8 || mtype == T_A8S8 || mtype == T_A8S2 ||
+            mtype == T_KOEI8 || mtype == T_KOEI32 || mtype == T_WIZ;      // ASCII8 family
+wire a16f = mtype == T_ASCII16 || mtype == T_A16S2 || mtype == T_A16S8;  // ASCII16 family
 
 // RomPlain::guessLocation: count routine pointers per page
 reg [2:0] pg0, pg1, pg2;
@@ -222,8 +255,10 @@ always @(posedge clk) begin
 					else m = map8({6'd0, rp} & (nr8 - 9'd1), nr8, msk8);
 				end
 				T_PAGE2:   if(p == 4 || p == 5) m = map8(9'(p - 4), nr8, msk8);
-				T_ASCII8:  if(p >= 2 && p <= 5) m = map8(9'd0, nr8, msk8);
-				T_ASCII16: if(p >= 2 && p <= 5) begin m = map16(8'd0, nr16); m[0] = p[0]; end
+				T_ASCII8, T_A8S8, T_A8S2, T_KOEI8, T_KOEI32, T_WIZ:
+				           if(p >= 2 && p <= 5) m = map8(9'd0, nr8, msk8);
+				T_ASCII16, T_A16S2, T_A16S8:
+				           if(p >= 2 && p <= 5) begin m = map16(8'd0, nr16); m[0] = p[0]; end
 				T_KONAMI:  m = map8((p < 2) ? 9'(p) : (p >= 6) ? 9'(p - 4) : 9'(p - 2), nr8, msk8);
 				T_SCC:     m = map8((p < 2) ? 9'(p + 2) : (p >= 6) ? 9'(p - 6) : 9'(p - 2), nr8, msk8);
 				T_GEN8:    if(p >= 2 && p <= 5) m = map8(9'(p - 2), nr8, msk8);
@@ -234,13 +269,13 @@ always @(posedge clk) begin
 		end
 	end
 	else if(sel & wr_s) case(mtype)
-		T_ASCII8:
+		T_ASCII8, T_A8S8, T_A8S2, T_KOEI8, T_KOEI32, T_WIZ:
 			if(a[15:13] == 3'd3) begin
 				m = map8({1'b0, d}, nr8, msk8);
 				{bvalid[{1'b0, a[12:11]} + 3'd2], bank[{1'b0, a[12:11]} + 3'd2]} <= m;
 			end
-		T_ASCII16:
-			if(a[15:11] == 5'b01100 || a[15:11] == 5'b01110) begin
+		T_ASCII16, T_A16S2, T_A16S8:
+			if((a[15:11] == 5'b01100 || a[15:11] == 5'b01110) && !(mtype != T_ASCII16 && d == 8'h10)) begin
 				m = map16(d, nr16);
 				{bvalid[{1'b0, a[12], 1'b0} + 3'd2], bank[{1'b0, a[12], 1'b0} + 3'd2]} <= m;
 				{bvalid[{1'b0, a[12], 1'b0} + 3'd3], bank[{1'b0, a[12], 1'b0} + 3'd3]} <= {m[8], m[7:1], 1'b1};
@@ -281,6 +316,39 @@ always @(posedge clk) begin
 end
 
 //----------------------------------------------------------------------------
+// SRAM (RomAscii8_8, RomAscii16_2)
+//----------------------------------------------------------------------------
+reg  [7:0] s_rd;                   // 8 KB pages that read the SRAM
+reg  [1:0] s_blk[8];               // ASCII8: SRAM block per page
+wire       s8     = a8f && mtype != T_ASCII8;
+wire       s16    = a16f && mtype != T_ASCII16;
+wire [7:0] s_en   = (mtype == T_WIZ) ? 8'h80 : nr8[7:0];                // the SRAM bit
+wire [7:0] s_wpg  = (mtype == T_KOEI8 || mtype == T_KOEI32) ? 8'h34 : 8'h30;   // pages that take writes
+wire [1:0] s_msk  = (mtype == T_KOEI32) ? 2'd3 : 2'd0;
+wire [2:0] pg     = a[15:13];
+
+always @(posedge clk) begin
+	if(reset) begin
+		s_rd <= 0;
+		for(int i = 0; i < 8; i++) s_blk[i] <= 0;
+	end
+	else if(sel & wr_s) begin
+		if(s8 && a[15:13] == 3'd3) begin
+			s_rd[{1'b0, a[12:11]} + 3'd2]  <= (d & s_en) != 0;
+			s_blk[{1'b0, a[12:11]} + 3'd2] <= d[1:0] & s_msk;
+		end
+		if(s16 && (a[15:11] == 5'b01100 || a[15:11] == 5'b01110))
+			{s_rd[{1'b0, a[12], 1'b1} + 3'd2], s_rd[{1'b0, a[12], 1'b0} + 3'd2]} <= {2{d == 8'h10}};
+	end
+end
+
+wire [14:0] s_mask = (sram_blocks == 7'd4) ? 15'h07FF : (sram_blocks == 7'd16) ? 15'h1FFF : 15'h7FFF;
+wire        s_hit  = (s8 | s16) && s_rd[pg];
+wire [14:0] s_off  = s16 ? (a[14:0] & s_mask) : ({s_blk[pg], a[12:0]} & {2'b11, s_mask[12:0]});
+wire        s_wr   = s_hit && !(s8 && a[15:13] == 3'd3) &&
+                     (s16 ? (a[15:14] == 2'b10) : s_wpg[pg]);
+
+//----------------------------------------------------------------------------
 // Sound Cartridge: bank registers, mode register
 //----------------------------------------------------------------------------
 reg  [7:0] sp_bank[4];
@@ -310,10 +378,13 @@ wire sccp   = (mtype == T_SCCP);
 wire in_scc = sccp ? (sp_scc | sp_sccp) :
               (mtype == T_SCC) && scc_en && a[15:11] == 5'b10011;   // 9800-9FFF
 
-assign rom_off = sccp ? {4'd0, sp_bank[sp_reg][3:0], a[12:0]} : {bank[a[15:13]], a[12:0]};
-assign rom_rd  = sccp ? (sel && !in_scc && sp_in) :
+assign sram    = s_hit;
+assign rom_off = sccp  ? {4'd0, sp_bank[sp_reg][3:0], a[12:0]} :
+                 s_hit ? {6'd0, s_off} : {bank[a[15:13]], a[12:0]};
+assign rom_rd  = sccp  ? (sel && !in_scc && sp_in) :
+                 s_hit ? sel :
                  sel && !in_scc && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
-assign ram_wr  = sccp && sel && sp_in && !sp_mreg && sp_ram[sp_reg];
+assign ram_wr  = sccp ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) : (sel && s_wr);
 assign scc_rd  = sel && in_scc;
 
 scc scc

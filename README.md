@@ -268,7 +268,21 @@ without its software database:
   any, generic 8 KB
 
 Games that openMSX only recognises from its database may need the mapper
-set in the OSD. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
+set in the OSD.
+
+**Battery-backed SRAM.** Mapper types *ASCII8 8K SRAM*, *ASCII8 2K SRAM*,
+*Koei 8K/32K SRAM*, *Wizardry*, *ASCII16 2K SRAM* and *ASCII16 8K SRAM*
+follow openMSX `RomAscii8_8` and `RomAscii16_2`. They can't be guessed,
+because openMSX finds these games in its database, so set them in the OSD.
+Saving works the usual MiSTer way: loading a cartridge mounts
+`saves/MSX-PHILIPS-NMS8245/<rom name>.sav`. Its contents are loaded into the
+SRAM (the machine stays in reset meanwhile). A missing file means blank SRAM,
+and the file is created on the first save. The SRAM is saved with
+*Save SRAM*, or whenever the OSD opens (*Autosave SRAM*, on by default), but
+only if the game wrote to it. *Reload SRAM* loads the file again. MiSTer
+mounts one save file at a time: it belongs to the cartridge loaded last.
+The SRAM is in SDRAM at 6 MB (slot 1) and 7 MB (slot 2). Drive A is MiSTer
+block device 1, because Main always uses device 0 for save files. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
 after openMSX `SCC.cc`).
 
 **Sound Cartridge (SCC+).** Cartridge mapper type *Sound Cart SCC+* puts
@@ -395,8 +409,8 @@ accepted right after `LD A,I` or `LD A,R` leaves P/V at 0 instead of IFF2
    (files get the right date). Next: saving the battery-backed memory
    (blocks 2 and 3: screen settings, password, prompt).
 6. **Cartridges and cassette** done (common mappers, SCC, Sound Cartridge
-   SCC+, .CAS). Next: SRAM mappers (ASCII8/16 with battery RAM), saving to
-   tape, printer.
+   SCC+, SRAM mappers with .sav files, .CAS). Next: saving to tape,
+   printer.
 7. **Lockstep verification.** I/O write timelines match openMSX 18.0 (see
    above); next: compare with openMSX 22.0, and beyond the first interrupt
    that lands differently.
