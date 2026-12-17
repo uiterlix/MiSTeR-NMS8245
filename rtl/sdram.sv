@@ -20,6 +20,13 @@
 //  request when no port A request can follow within 10 clocks. Auto refresh every
 //  7.4 us (8192 rows per 64 ms needs 7.8 us).
 //
+//  Byte masks: some MiSTer SDRAM modules tie DQML/DQMH to address lines
+//  A11/A12 instead of their own pins, so the masks are driven on both, as
+//  other MiSTer cores do: A12 = DQMH, A11 = DQML with the READ/WRITE
+//  command (unused column address bits). Without it every byte write hit
+//  both bytes of the word on such a module and an even address read the
+//  odd byte (seen on the MiSTer: the cartridge header "AB" read as "BB").
+//
 //  Worst case read latency from rd to ready: 2 clocks of a running refresh
 //  plus 4 = 6 clocks (280 ns), well inside a Z80 memory read.
 //============================================================================
@@ -175,7 +182,7 @@ always @(posedge clk) begin
 			end
 
 		S_RW: begin
-			SDRAM_A    <= {4'b0010, cur_addr[9:1]};   // A10: auto-precharge
+			SDRAM_A    <= {~cur_addr[0], cur_addr[0], 2'b10, cur_addr[9:1]};   // A12/A11: DQMH/DQML, A10: auto-precharge
 			SDRAM_DQML <= cur_addr[0];
 			SDRAM_DQMH <= ~cur_addr[0];
 			a0         <= cur_addr[0];

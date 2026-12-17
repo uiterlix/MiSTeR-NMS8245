@@ -6,7 +6,8 @@
 // tOH after S2, then the bus floats: the controller's only clock edge in
 // that window is the second one after the READ. The model shows the data
 // for exactly that edge; a controller that samples earlier or later reads
-// garbage (0xDEAD).
+// garbage (0xDEAD). Byte masks are taken from A12/A11 (DQMH/DQML), as on
+// MiSTer modules that tie the DQM pins to those address lines.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -43,8 +44,14 @@ template <class T> struct SdramModel {
             else {
                 if (!top->SDRAM_DQ_OE) { errors++; fprintf(stderr, "SDRAM: write without DQ driven\n"); }
                 uint16_t d = top->SDRAM_DQ_O;
-                if (!top->SDRAM_DQML) mem[i] = (mem[i] & 0xFF00) | (d & 0x00FF);
-                if (!top->SDRAM_DQMH) mem[i] = (mem[i] & 0x00FF) | (d & 0xFF00);
+                // modules that tie DQML/DQMH to A11/A12 see the masks there:
+                // model that board, and check the DQM pins agree
+                int dqml = (top->SDRAM_A >> 11) & 1, dqmh = (top->SDRAM_A >> 12) & 1;
+                if (dqml != top->SDRAM_DQML || dqmh != top->SDRAM_DQMH) {
+                    errors++; fprintf(stderr, "SDRAM: DQM pins differ from A12/A11\n");
+                }
+                if (!dqml) mem[i] = (mem[i] & 0xFF00) | (d & 0x00FF);
+                if (!dqmh) mem[i] = (mem[i] & 0x00FF) | (d & 0xFF00);
             }
             if (top->SDRAM_A & 0x400) open[bank] = false;   // auto-precharge
             break;

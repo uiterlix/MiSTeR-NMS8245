@@ -1243,6 +1243,8 @@ int main(int argc, char** argv) {
     test_cart();
     test_sram();
 
+    printf("SDRAM chip model\n");
+    check("no SDRAM protocol errors", (unsigned)sdr.errors, 0);
     printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     delete top;
     return failures ? 1 : 0;
