@@ -369,8 +369,8 @@ always @(posedge clk) begin
 	if(reset & ~reset_d) multi_cnt <= multi_cnt + 3'd1;
 	if(reset) begin
 		scc_en <= 0;
-		matra_off <= 8'd2; arc_cnt <= 0; alam_lock <= 0; dooly_conv <= 0; hq2_dec <= 0;
-		rf_shift <= 0; ny_redir <= 0; dac <= 8'h80;
+		matra_off <= 8'd2; arc_cnt <= 0; alam_lock <= 0; dooly_conv <= 0;
+		ny_redir <= 0; dac <= 8'h80;
 		gm_sen <= 0; gm_wofs <= 0; gm_srd <= 0; gm_soff <= 0;
 		hn_sen <= 0; hn_suben <= 0; hn_sub[0] <= 0; hn_sub[1] <= 0;
 		for(int i = 0; i < 6; i++) neo_reg[i] <= 0;
@@ -606,7 +606,7 @@ always @(posedge clk) begin
 		rd_lo <= a[15:14] == 2'b01;      // 4000-7FFF
 	end
 	if(reset) begin
-		rd_m1 <= 0;
+		rd_m1 <= 0; hq2_dec <= 0; rf_shift <= 0;
 	end
 	else if(rd_e & rd_m1) begin
 		rd_m1 <= 0;
