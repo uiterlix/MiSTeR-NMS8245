@@ -67,6 +67,9 @@ reg [13:0] vptr;                // VRAM pointer (A13-A0), A16-A14 in R#14
 reg  [7:0] latch;
 reg        first;               // first byte of a port 99 pair received
 reg  [7:0] pal_latch;
+reg        pal_we;
+reg  [3:0] pal_wa;
+reg  [8:0] pal_wd;
 reg        pal_first;
 reg  [8:0] palette[16];         // {R[2:0], B[2:0], G[2:0]} (port 9A order)
 reg  [7:0] cpu_data;            // shared CPU read/write data latch
@@ -167,7 +170,8 @@ always @(posedge clk) begin
 	end
 end
 
-assign ce_pix = ~hcnt[0];
+localparam PAL_DELAY = 3, R7_DELAY = 2;   // see the palette lookup below
+assign ce_pix = ~hcnt[0] ^ PAL_DELAY[0];   // samples each pixel at the same hcnt as without the delay
 
 //============================================================================
 // VRAM: port A = CPU (and later the command engine), port B = display
@@ -389,6 +393,7 @@ always @(posedge clk) begin
 	if(reset) begin
 		for(int i = 0; i < 47; i++) R[i] <= 8'h00;
 		for(int i = 0; i < 16; i++) palette[i] <= pal_init(i);
+		pal_we      <= 0;
 		vptr        <= 0;
 		first       <= 0;
 		pal_first   <= 0;
@@ -424,6 +429,9 @@ always @(posedge clk) begin
 
 		if(vcnt == reset_line && hcnt == reset_tick)
 			dl <= -$signed({1'b0, (R[9][1] ? 9'd44 : 9'd17) + (R[9][7] ? 9'd0 : 9'd10)});
+
+		pal_we <= 0;
+		if(pal_we) palette[pal_wa] <= pal_wd;
 
 		if(s0_age != 5'h1F) s0_age <= s0_age + 1'd1;
 		if(s1_age != 5'h1F) s1_age <= s1_age + 1'd1;
@@ -573,7 +581,9 @@ always @(posedge clk) begin
 					end
 					else begin
 						pal_first <= 0;
-						palette[R[16][3:0]] <= {pal_latch[6:4], pal_latch[2:0], din[2:0]};
+						pal_we    <= 1;             // applied one clock later (see PAL_DELAY)
+						pal_wa    <= R[16][3:0];
+						pal_wd    <= {pal_latch[6:4], pal_latch[2:0], din[2:0]};
 						R[16][3:0] <= R[16][3:0] + 1'd1;
 					end
 				end
@@ -866,12 +876,66 @@ endfunction
 // G5: a sprite pixel covers two screen pixels, colour bits 3-2 and 1-0
 wire [3:0] spr_idx = md_g5 ? {2'b00, px16[0] ? spr_color[1:0] : spr_color[3:2]} : spr_color;
 
+// The palette is looked up PAL_DELAY clocks after the pixel's colour index
+// is known, R#7 for the backdrop R7_DELAY clocks after it was written: a
+// palette write then shows from the pixel at the write's time + 1 tick and
+// an R#7 write from + 1 tick, as in openMSX, which renders a change at time
+// t from the pixel at tick t on (measured with the raster screen of
+// tools/mkvdptest.py).
+localparam [1:0] SEL_SPR = 0, SEL_PIX = 1, SEL_BRD = 2;
+
+reg  [1:0] sel0;
+reg  [7:0] idx0;
+always @* begin
+	if(spr_hit)                    begin sel0 = SEL_SPR; idx0 = {4'd0, md_g7 ? spr_color : spr_idx}; end
+	else if(in_display && !pix_tr) begin sel0 = SEL_PIX; idx0 = md_g7 ? pix8 : {4'd0, pix}; end
+	else                           begin sel0 = SEL_BRD; idx0 = 0; end
+end
+
+// openMSX draws the display area of the 256-dot modes per dot (4 ticks): a
+// dot gets the colour its second half has. q0: a display pixel of such a
+// mode in the first half of its dot.
+wire       q0 = in_display & ~(md_g5 | md_g6 | md_text2) & ~sub[1];
+
+reg  [1:0] sel_d [PAL_DELAY];
+reg        q_d   [PAL_DELAY + 2];
+reg  [7:0] idx_d [PAL_DELAY];
+reg        par_d [PAL_DELAY];
+reg        g7_d  [PAL_DELAY];
+reg        g5_d  [PAL_DELAY];
+reg  [7:0] r7_d  [R7_DELAY];
+always @(posedge clk) begin
+	sel_d[0] <= sel0;  idx_d[0] <= idx0;  par_d[0] <= hcnt[1];  g7_d[0] <= md_g7;  g5_d[0] <= md_g5;
+	q_d[0] <= q0;
+	for(int i = 1; i < PAL_DELAY + 2; i++) q_d[i] <= q_d[i-1];
+	for(int i = 1; i < PAL_DELAY; i++) begin
+		sel_d[i] <= sel_d[i-1]; idx_d[i] <= idx_d[i-1]; par_d[i] <= par_d[i-1];
+		g7_d[i] <= g7_d[i-1];   g5_d[i] <= g5_d[i-1];
+	end
+	r7_d[0] <= R[7];
+	for(int i = 1; i < R7_DELAY; i++) r7_d[i] <= r7_d[i-1];
+end
+
+wire [1:0] sel_o = sel_d[PAL_DELAY-1];
+wire [7:0] idx_o = idx_d[PAL_DELAY-1];
+wire       g7_o  = g7_d[PAL_DELAY-1];
+wire [7:0] r7_o  = r7_d[R7_DELAY-1];
+wire [3:0] brd_o = g5_d[PAL_DELAY-1] ? {2'b00, par_d[PAL_DELAY-1] ? r7_o[3:2] : r7_o[1:0]} : r7_o[3:0];
+
 reg  [8:0] rgb9;
 always @* begin
-	if(spr_hit) rgb9 = md_g7 ? g7_spr(spr_color) : palette[spr_idx];
-	else if(in_display && !pix_tr) rgb9 = md_g7 ? g7_rgb(pix8) : palette[pix];
-	else                      rgb9 = md_g7 ? g7_rgb(R[7]) : palette[border_idx];
+	case(sel_o)
+		SEL_SPR: rgb9 = g7_o ? g7_spr(idx_o[3:0]) : palette[idx_o[3:0]];
+		SEL_PIX: rgb9 = g7_o ? g7_rgb(idx_o) : palette[idx_o[3:0]];
+		default: rgb9 = g7_o ? g7_rgb(r7_o) : palette[brd_o];
+	endcase
 end
+
+// Two more clocks, so the first half of a dot can show the second half's
+// colour (an even delay keeps ce_pix's sampling phase)
+reg  [8:0] rgb9_d1, rgb9_d2;
+always @(posedge clk) begin rgb9_d1 <= rgb9; rgb9_d2 <= rgb9_d1; end
+wire [8:0] rgb_out = q_d[PAL_DELAY + 1] ? rgb9 : rgb9_d2;
 
 //============================================================================
 // Video output
@@ -879,15 +943,25 @@ end
 localparam H_VIS_START = 202;     // end of left erase
 localparam H_VIS_END   = 1341;    // start of right erase
 
+// The sync and blanking signals are delayed like the pixels (PAL_DELAY)
+reg  [10:0] hcnt_o [PAL_DELAY + 2];
+reg   [8:0] vcnt_o [PAL_DELAY + 2];
 always @(posedge clk) begin
-	hs     <= hcnt < 11'd100;
-	vs     <= vcnt < 9'd3;
-	hblank <= (hcnt < H_VIS_START) || (hcnt >= H_VIS_END);
-	vblank <= vcnt < 9'd16;
-	if(hcnt >= H_VIS_START && hcnt < H_VIS_END && vcnt >= 9'd16) begin
-		r <= {rgb9[8:6], rgb9[8:6], rgb9[8:7]};
-		b <= {rgb9[5:3], rgb9[5:3], rgb9[5:4]};
-		g <= {rgb9[2:0], rgb9[2:0], rgb9[2:1]};
+	hcnt_o[0] <= hcnt; vcnt_o[0] <= vcnt;
+	for(int i = 1; i < PAL_DELAY + 2; i++) begin hcnt_o[i] <= hcnt_o[i-1]; vcnt_o[i] <= vcnt_o[i-1]; end
+end
+wire [10:0] hc = hcnt_o[PAL_DELAY + 1];
+wire  [8:0] vc = vcnt_o[PAL_DELAY + 1];
+
+always @(posedge clk) begin
+	hs     <= hc < 11'd100;
+	vs     <= vc < 9'd3;
+	hblank <= (hc < H_VIS_START) || (hc >= H_VIS_END);
+	vblank <= vc < 9'd16;
+	if(hc >= H_VIS_START && hc < H_VIS_END && vc >= 9'd16) begin
+		r <= {rgb_out[8:6], rgb_out[8:6], rgb_out[8:7]};
+		b <= {rgb_out[5:3], rgb_out[5:3], rgb_out[5:4]};
+		g <= {rgb_out[2:0], rgb_out[2:0], rgb_out[2:1]};
 	end
 	else {r, g, b} <= 0;
 end

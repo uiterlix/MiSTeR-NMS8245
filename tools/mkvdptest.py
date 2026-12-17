@@ -13,6 +13,9 @@ when it starts setting one up:
      5 MC (SCREEN 3)                       9 G7 (SCREEN 8): 256 colours
      6 G3 + sprite mode 2 (colour         10 G6 (SCREEN 7, 512 wide)
        per line, CC/IC, 9 on a line)      11 G5 (SCREEN 6, 512 wide, 4 colours)
+    12 raster: border colour and palette rewritten every line, one T-state
+       later each line (the CPU is locked to the raster first)
+    13 raster: IM 2 line interrupts changing the border colour from a HALT loop
 
 Every screen has a white pixel at display position (0,0), the first one
 from the top-left (tools/cmp_openmsx.py aligns on it). Screenshots taken a
@@ -271,8 +274,130 @@ for i in range(8):
 vdpcmd(dx=0, dy=0, clr=3, cmd=0x50)
 show(r1)
 
+# --- raster screens: the CPU is locked to the VDP first --------------------------
+# T-states on an MSX (one wait state per M1): NOP 5, INC HL 7, LD r,n 8,
+# OUT (n),A / IN A,(n) 12, JR 13 (8 not taken), DJNZ 14 (9 on exit), JP cc 11.
+
+def filler(n):
+    """exactly n T-states of NOP (5), INC HL (7) and LD D,n (8)"""
+    assert n == 0 or n >= 10 and n != 11, n
+    for c in range(n // 8 + 1):
+        for b in range(n // 7 + 1):
+            r = n - 8 * c - 7 * b
+            if r >= 0 and r % 5 == 0:
+                emit(*([0x16, 0] * c + [0x23] * b + [0x00] * (r // 5)))
+                return
+    raise ValueError(n)
+
+def delay(n):
+    """exactly n T-states (uses B)"""
+    while n > 14 * 256 + 3 + 12:
+        emit(0x06, 0x00); top = here(); jr(0x10, top)   # LD B,0 / DJNZ $: 8 + 14*255 + 9
+        n -= 8 + 14 * 255 + 9
+    k = (n - 3 - 12) // 14
+    if k >= 1:
+        emit(0x06, k & 0xFF); top = here(); jr(0x10, top)
+        n -= 14 * k + 3
+    filler(n)
+
+LINE = 228                                              # T-states per line (1368 / 6)
+FRAME = 262 * LINE                                      # NTSC (R#9 bit 1 = 0)
+
+def lock():
+    """lock to the raster: scan HR with a 229-T loop until it is seen rising,
+    then read VR once per line (228 T) at that point until it is set; ends
+    33 T after the IN that saw VR, at the right border of the first line
+    with VR = 1"""
+    wreg(15, 2)
+    top = here()
+    emit(0xDB, 0x99, 0xE6, 0x20); jr(0x20, top)         # wait for HR = 0
+    scan = here()
+    emit(0xDB, 0x99, 0xE6, 0x20)                        # IN 12, AND 8
+    emit(0x20, 0x00); jfound = len(out) - 1             # JR NZ,found: 8 / 13
+    filler(229 - 41)
+    jr(0x18, scan)                                      # 13
+    out[jfound] = (here() - (BASE + jfound + 1)) & 0xFF
+    filler(LINE - 33)                                   # next IN exactly one line later
+    vl = here()
+    emit(0xDB, 0x99, 0xE6, 0x40)
+    emit(0x20, 0x00); jv = len(out) - 1
+    filler(LINE - 41)
+    jr(0x18, vl)
+    out[jv] = (here() - (BASE + jv + 1)) & 0xFF
+
+def setreg_t(r, v):                                     # 40 T
+    wreg(r, v)
+
+# 12 G4: border colour (R#7) and palette entry 1 rewritten every line, one
+# T-state later each line
+r1 = screen(0x0C, {0: 0x06, 1: 0x40, 2: 0x1F, 7: 0x04, 8: 0x0A, 9: 0x80})
+palette('pal_std')
+vdpcmd(dx=0, dy=0, nx=256, ny=212, clr=0x11, cmd=0xC0)  # colour 1 everywhere
+vdpcmd(dx=0, dy=0, nx=128, ny=106, clr=0x77, cmd=0xC0)  # a quarter in colour 7
+vdpcmd(dx=0, dy=0, clr=15, cmd=0x50)                    # white anchor
+wait_ce()
+wreg(1, r1)
+lock()                                                  # t = 0: 33 T after the VR read
+emit(0x1E, 40)                                          # LD E,40 (frames)      8
+t = 33 + 8
+delay(40 * LINE - t)                                    # to 40 lines after the VR line
+frame = here()                                          # frame loop: exactly FRAME T
+emit(0x06, 192, 0x0E, 0x20)                             # LD B,192 / LD C,20h   16
+line = here()
+emit(0x79, 0xE6, 0x0E)                                  # LD A,C / AND 0Eh (never white) 5+8
+emit(0xD3, 0x99, 0x3E, 0x87, 0xD3, 0x99)                # R#7                   12+8+12
+emit(0x3E, 0x01, 0xD3, 0x99, 0x3E, 0x90, 0xD3, 0x99)    # R#16 = 1              40
+emit(0x79, 0xD3, 0x9A, 0xD3, 0x9A)                      # palette 1 = C, C      5+12+12
+emit(0x0C)                                              # INC C                 5
+filler(229 - 133)
+jr(0x10, line)                                          # DJNZ                  14 / 9
+delay(FRAME - 16 - (192 * 229 - 5) - 16)
+emit(0x1D)                                              # DEC E                 5
+emit(0xC2); w16(frame)                                  # JP NZ,frame           11
+wreg(15, 0)
+
+# 13 G4: IM 2 line interrupts at seven lines, the handler sets the border colour;
+# the main program HALTs
+LINES = [30, 61, 92, 123, 154, 185, 205]
+r1 = screen(0x0D, {0: 0x16, 1: 0x40, 2: 0x1F, 7: 0x04, 8: 0x0A, 9: 0x80, 19: LINES[0]})
+wait_ce()
+emit(0x21); ref('isr')                                  # vector at F1FF -> isr
+emit(0x22); w16(0xF1FF)
+emit(0xAF, 0x32); w16(0xF300)                           # index = 0
+emit(0x3E, 40, 0x32); w16(0xF301)                       # frames to go
+emit(0x3E, 0xF1, 0xED, 0x47, 0xED, 0x5E)                # LD I,F1h / IM 2
+wreg(1, r1)
+lock()
+wreg(15, 1)                                             # S#1 for the handler
+emit(0x3E, 0x99, 0xDB, 0x99)                            # clear FH
+emit(0xFB)                                              # EI
+hl = here()
+emit(0x76, 0x3A); w16(0xF301)                           # HALT / LD A,(F301)
+emit(0xB7); jr(0x20, hl)                                # OR A / JR NZ,loop
+emit(0xF3)                                              # DI
+wreg(0, 0x06)                                           # IE1 off
+wreg(15, 0)
+emit(0xED, 0x56)                                        # IM 1
+
 marker(0xFF)
 emit(0x18, 0xFE)                                        # JR $
+
+# IM 2 handler: border = colour of this entry, R#19 = next line; after the
+# last line of a frame count the frames down
+label('isr')
+emit(0xF5, 0xE5)                                        # PUSH AF / PUSH HL
+emit(0xDB, 0x99)                                        # IN A,(99): S#1, clears FH
+emit(0x3A); w16(0xF300)                                 # LD A,(index)
+emit(0x87, 0xC6); ref_lo = len(out); emit(0)            # ADD A,A / ADD A,low(table)
+emit(0x6F, 0x26); ref_hi = len(out); emit(0)            # LD L,A / LD H,high(table)
+emit(0x7E, 0xD3, 0x99, 0x3E, 0x87, 0xD3, 0x99)          # R#7 = colour
+emit(0x23, 0x7E, 0xD3, 0x99, 0x3E, 0x93, 0xD3, 0x99)    # R#19 = next line
+emit(0x3A); w16(0xF300)
+emit(0x3C, 0xFE, len(LINES)); jr(0x20, here() + 2 + 1 + 3 + 1)   # INC A / CP n / JR NZ,store
+emit(0xAF)                                              # XOR A (wrap)
+emit(0x21); w16(0xF301); emit(0x35)                     # LD HL,F301 / DEC (HL)
+emit(0x32); w16(0xF300)                                 # store: LD (index),A
+emit(0xE1, 0xF1, 0xFB, 0xED, 0x4D)                      # POP HL / POP AF / EI / RETI
 
 # --- data ------------------------------------------------------------------------
 def align256():
@@ -339,6 +464,12 @@ emit(*pal_bytes([(1, 1, 3), (7, 2, 0), (0, 5, 2), (7, 7, 7)] + [(i // 2, 7 - i /
 label('pal_cust')
 emit(*pal_bytes([(0, 0, 0), (7, 0, 0), (0, 7, 0), (0, 0, 7), (7, 7, 0), (0, 7, 7), (7, 0, 7), (3, 3, 3),
                  (5, 2, 0), (2, 5, 0), (0, 2, 5), (4, 1, 6), (6, 4, 1), (1, 6, 4), (2, 2, 2), (7, 7, 7)]))
+align256()
+label('isrtab')                                         # colour, next line
+for i, ln in enumerate(LINES):
+    emit([0x0F, 0x08, 0x02, 0x0A, 0x05, 0x0D, 0x0E][i], LINES[(i + 1) % len(LINES)])
+out[ref_lo] = labels['isrtab'] & 0xFF
+out[ref_hi] = labels['isrtab'] >> 8
 for name, b in cmd_blocks:
     label(name)
     emit(*b)
