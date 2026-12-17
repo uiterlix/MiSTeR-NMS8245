@@ -14,6 +14,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/vdp_spr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/vdp_cmd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vdp/v9938.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/psg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/s3527.sv
 set_global_assignment -name VHDL_FILE rtl/cpu/t80.vhd
 set_global_assignment -name VHDL_FILE rtl/cpu/t80_alu.vhd
 set_global_assignment -name VHDL_FILE rtl/cpu/t80_mcode.vhd

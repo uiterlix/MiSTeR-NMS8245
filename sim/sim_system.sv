@@ -275,12 +275,12 @@ assign dbg_iorq_n = cpu_iorq_n;
 assign dbg_rd_n   = cpu_rd_n;
 assign dbg_wr_n   = cpu_wr_n;
 assign dbg_wait_n = cpu_wait_n;
-assign dbg_psg_step = core.psg.step;
-assign dbg_psg_a    = core.psg.ch_a;
-assign dbg_psg_b    = core.psg.ch_b;
-assign dbg_psg_c    = core.psg.ch_c;
-assign dbg_psg_wr   = core.psg.wr;
-assign dbg_psg_reg  = core.psg.addr;
-assign dbg_psg_val  = core.psg.din;
+assign dbg_psg_step = core.engine.psg.step;
+assign dbg_psg_a    = core.engine.psg.ch_a;
+assign dbg_psg_b    = core.engine.psg.ch_b;
+assign dbg_psg_c    = core.engine.psg.ch_c;
+assign dbg_psg_wr   = core.engine.psg.wr;
+assign dbg_psg_reg  = core.engine.psg.addr;
+assign dbg_psg_val  = core.engine.psg.din;
 
 endmodule

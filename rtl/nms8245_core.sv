@@ -50,7 +50,7 @@ module nms8245_core #(
 	input         cpu_wr_n,
 	input         cpu_m1_n,
 	input         cpu_rfsh_n,
-	output reg    cpu_wait_n,
+	output        cpu_wait_n,
 	output        cpu_int_n,
 
 	// System ROM download (64 KB image: BIOS / sub ROM / disk ROM)
@@ -142,7 +142,8 @@ module nms8245_core #(
 );
 
 //----------------------------------------------------------------------------
-// Clock enables: CPU = clk/6. PSG is fed the CPU clock enable (the YM2149
+// Clock enables: CPU = clk/6, the V9938's CPUCLK output on the board. The
+// PSG is fed the CPU clock enable (the YM2149
 // model divides internally, equivalent to the 1.79 MHz PSG clock on the board).
 //----------------------------------------------------------------------------
 reg [2:0] div6 = 0;
@@ -152,22 +153,7 @@ assign cpu_ce_p = (div6 == 3'd0);
 assign cpu_ce_n = (div6 == 3'd3);
 
 //----------------------------------------------------------------------------
-// One extra wait state on every M1 cycle (MSX standard)
-//----------------------------------------------------------------------------
-reg m1_prev = 1;
-always @(posedge clk) begin
-	if(reset) begin
-		m1_prev    <= 1;
-		cpu_wait_n <= 1;
-	end
-	else if(cpu_ce_p) begin
-		cpu_wait_n <= ~(~cpu_m1_n & m1_prev);
-		m1_prev    <= cpu_m1_n;
-	end
-end
-
-//----------------------------------------------------------------------------
-// Bus cycle decoding
+// Bus cycle decoding (for the memories and chips outside the S-3527)
 //----------------------------------------------------------------------------
 wire mem_rd = ~cpu_mreq_n & ~cpu_rd_n & cpu_rfsh_n;
 wire mem_wr = ~cpu_mreq_n & ~cpu_wr_n;
@@ -189,40 +175,65 @@ always @(posedge clk) if(io_rd) io_rd_port <= cpu_a[7:0];
 
 wire [7:0] port = cpu_a[7:0];
 
-wire sel_prn    = port[7:3] == 5'b10010;      // 90-97
-wire sel_vdp    = port[7:3] == 5'b10011;      // 98-9F
-wire sel_psg    = port[7:3] == 5'b10100;      // A0-A7
-wire sel_ppi    = port[7:3] == 5'b10101;      // A8-AF
-wire sel_rtc_a  = port == 8'hB4;
-wire sel_rtc_d  = port == 8'hB5;
-wire sel_mapper = port[7:2] == 6'b111111;     // FC-FF
-
 //----------------------------------------------------------------------------
-// PPI (inside the S-3527): primary slot register, keyboard, cassette, click
+// S-3527 MSX-ENGINE: wait generator, I/O decoding, PPI, PSG, slot and
+// mapper registers
 //----------------------------------------------------------------------------
-reg [7:0] slot_reg;       // port A8
-reg [7:0] ppi_c;          // port AA
-always @(posedge clk) begin
-	if(reset) begin
-		slot_reg <= 8'h00;
-		ppi_c    <= 8'h70;  // motor off, CAPS LED off
-	end
-	else if(io_wr_s & sel_ppi) begin
-		case(port[1:0])
-			2'd0: slot_reg <= cpu_dout;
-			2'd2: ppi_c    <= cpu_dout;
-			2'd3: if(~cpu_dout[7]) ppi_c[cpu_dout[3:1]] <= cpu_dout[0];   // bit set/reset
-			default: ;
-		endcase
-	end
-end
-
-wire [3:0] kbd_row = ppi_c[3:0];
-wire       cas_motor_n = ppi_c[4];
-wire       key_click = ppi_c[7];
-assign     caps_led = ~ppi_c[6];
-
+wire [1:0] prim, sec;
+wire [2:0] seg;
+wire       sel_sslot;
+wire       sel_vdp, sel_prn, sel_rtc_a, sel_rtc_d;
+wire [7:0] eng_q;
+wire       eng_oe;
+wire [3:0] kbd_row;
 wire [7:0] kbd_data;
+wire       cas_motor_n, caps_led_n, key_click;
+wire       cas_bit;          // cassette input (the .CAS player)
+wire       pb_wr;
+wire [11:0] psg_a, psg_b, psg_c;
+wire [5:0] port1_n, port2_n;
+
+assign caps_led = ~caps_led_n;
+
+s3527 engine
+(
+	.clk(clk),
+	.reset(reset),
+	.ce_p(cpu_ce_p),
+	.a(cpu_a),
+	.din(cpu_dout),
+	.dout(eng_q),
+	.oe(eng_oe),
+	.mreq_n(cpu_mreq_n),
+	.iorq_n(cpu_iorq_n),
+	.rd_n(cpu_rd_n),
+	.wr_n(cpu_wr_n),
+	.m1_n(cpu_m1_n),
+	.rfsh_n(cpu_rfsh_n),
+	.wait_n(cpu_wait_n),
+	.prim(prim),
+	.sec(sec),
+	.sslot_sel(sel_sslot),
+	.seg(seg),
+	.cs_vdp(sel_vdp),
+	.cs_prn(sel_prn),
+	.cs_rtc_a(sel_rtc_a),
+	.cs_rtc_d(sel_rtc_d),
+	.kbd_row(kbd_row),
+	.kbd_col(kbd_data),
+	.cas_motor_n(cas_motor_n),
+	.caps_led_n(caps_led_n),
+	.key_click(key_click),
+	.joy1_n(port1_n),
+	.joy2_n(port2_n),
+	.cas_in(cas_bit),
+	.pb_wr(pb_wr),
+	.psg_a(psg_a),
+	.psg_b(psg_b),
+	.psg_c(psg_c)
+);
+
+// Keyboard (matrix and ghosting of the keyboard itself)
 keyboard keyboard
 (
 	.clk(clk),
@@ -232,41 +243,32 @@ keyboard keyboard
 	.data(kbd_data)
 );
 
-//----------------------------------------------------------------------------
-// Slot selection
-//----------------------------------------------------------------------------
-reg [7:0] sslot3;         // secondary slot register of slot 3 (FFFF)
+// Joystick ports: MSX mouse on port 1 or 2 (strobe on pin 8 = PSG port B
+// bit 4 / 5)
+wire [5:0] mouse_n;
+mouse #(.CLK_HZ(CLK_HZ)) mouse
+(
+	.clk(clk),
+	.reset(reset),
+	.ps2_mouse(ps2_mouse),
+	.pb_wr(pb_wr && mouse_port != 2'd0),
+	.strobe(mouse_port == 2'd2 ? cpu_dout[5] : cpu_dout[4]),
+	.port_n(mouse_n)
+);
 
+assign port1_n = (mouse_port == 2'd1) ? mouse_n : joy1_n;
+assign port2_n = (mouse_port == 2'd2) ? mouse_n : joy2_n;
+
+//----------------------------------------------------------------------------
+// Which ROM or RAM answers in a slot (board decoding)
+//----------------------------------------------------------------------------
 wire [1:0] page = cpu_a[15:14];
-wire [1:0] prim = slot_reg[{page, 1'b0} +: 2];
-wire [1:0] sec  = sslot3[{page, 1'b0} +: 2];
 
-wire sel_sslot  = (cpu_a == 16'hFFFF) && (slot_reg[7:6] == 2'd3);
 wire sel_bios   = (prim == 2'd0) && ~cpu_a[15];
 wire sel_sub    = (prim == 2'd3) && (sec == 2'd0) && (page == 2'd0);
 wire sel_ram    = (prim == 2'd3) && (sec == 2'd2) && ~sel_sslot;
 wire sel_fdcrom = (prim == 2'd3) && (sec == 2'd3) && (page == 2'd1);
 wire sel_fdcreg = (prim == 2'd3) && (sec == 2'd3) && (page == 2'd1 || page == 2'd2) && (cpu_a[13:3] == 11'h7FF);
-
-always @(posedge clk) begin
-	if(reset) sslot3 <= 8'h00;
-	else if(mem_wr_s & sel_sslot) sslot3 <= cpu_dout;
-end
-
-//----------------------------------------------------------------------------
-// Memory mapper (128 KB, 8 segments). The S-3527 reads back the unused
-// upper bits as 1 (openMSX: MapperReadBackBits = largest).
-//----------------------------------------------------------------------------
-reg [2:0] mapper[4];
-always @(posedge clk) begin
-	if(reset) begin
-		mapper[0] <= 3'd3;
-		mapper[1] <= 3'd2;
-		mapper[2] <= 3'd1;
-		mapper[3] <= 3'd0;
-	end
-	else if(io_wr_s & sel_mapper) mapper[port[1:0]] <= cpu_dout[2:0];
-end
 
 //----------------------------------------------------------------------------
 // System ROM (64 KB) and main RAM (128 KB) in block RAM
@@ -293,7 +295,7 @@ initial for(int i = 0; i < 131072; i++) ram[i] = (i[0] ^ i[8]) ? 8'hFF : 8'h00;
 `endif
 
 reg  [7:0] ram_q;
-wire [16:0] ram_a = {mapper[page], cpu_a[13:0]};
+wire [16:0] ram_a = {seg, cpu_a[13:0]};
 always @(posedge clk) begin
 	if(mem_wr_s & sel_ram) ram[ram_a] <= cpu_dout;
 	ram_q <= ram[ram_a];
@@ -329,56 +331,6 @@ philips_fdc #(.CLK_HZ(CLK_HZ)) fdc
 	.sd_buff_din(sd_buff_din),
 	.sd_buff_wr(sd_buff_wr)
 );
-
-//----------------------------------------------------------------------------
-// PSG (YM2149 function inside the S-3527)
-//----------------------------------------------------------------------------
-reg  [3:0] psg_addr;
-wire [7:0] psg_q;
-wire [11:0] psg_a, psg_b, psg_c;
-wire [7:0] psg_iob;
-wire       psg_latch = io_wr_s & sel_psg & (port[1:0] == 2'd0);
-wire       psg_write = io_wr_s & sel_psg & (port[1:0] == 2'd1);
-
-always @(posedge clk) if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= cpu_dout[3:0];
-
-// Port A: joystick (selected by port B bit 6), keyboard layout, cassette in
-// MSX mouse on joystick port 1 or 2 (strobe on pin 8 = port B bit 4 / 5)
-wire [5:0] mouse_n;
-mouse #(.CLK_HZ(CLK_HZ)) mouse
-(
-	.clk(clk),
-	.reset(reset),
-	.ps2_mouse(ps2_mouse),
-	.pb_wr(psg_write && psg_addr == 4'd15 && mouse_port != 2'd0),
-	.strobe(mouse_port == 2'd2 ? cpu_dout[5] : cpu_dout[4]),
-	.port_n(mouse_n)
-);
-
-wire [5:0] port1_n = (mouse_port == 2'd1) ? mouse_n : joy1_n;
-wire [5:0] port2_n = (mouse_port == 2'd2) ? mouse_n : joy2_n;
-wire [5:0] joy_sel = psg_iob[6] ? port2_n : port1_n;
-// TODO: bit 6 (keyboard type / CSAR) value for the European 8245 to be verified
-wire [7:0] psg_ioa = {cas_bit, 1'b1, joy_sel};     // cassette input: the .CAS player
-
-psg psg
-(
-	.clk(clk),
-	.ce(cpu_ce_p),
-	.reset(reset),
-	.wr(psg_write),
-	.addr(psg_addr),
-	.din(cpu_dout),
-	.dout(psg_q),
-	.ch_a(psg_a),
-	.ch_b(psg_b),
-	.ch_c(psg_c),
-	.iob(psg_iob),
-	.step()
-);
-
-// The S-3527 ignores the port direction bits on reads (openMSX: ignorePortDirections)
-wire [7:0] psg_rd = (psg_addr == 4'd14) ? psg_ioa : psg_q;
 
 //----------------------------------------------------------------------------
 // RTC (RP5C01)
@@ -498,7 +450,7 @@ reg         b_sav = 0;            // the port B access in progress is the SRAM s
 wire        sav_have;
 wire  [7:0] sdr_q;
 wire        cas_dl = cart_dl & (cart_dl_slot == 2'd2);
-wire        cas_rd_req, cas_bit;
+wire        cas_rd_req;
 wire [20:0] cas_rd_addr;
 
 cas_player #(.CLK_HZ(CLK_HZ)) cas
@@ -635,7 +587,7 @@ end
 always @(posedge clk) begin
 	cpu_din <= 8'hFF;
 	if(mem_rd) begin
-		if(sel_sslot)       cpu_din <= ~sslot3;
+		if(eng_oe)          cpu_din <= eng_q;   // FFFF in slot 3
 		else if(sel_fdcreg) cpu_din <= fdc_q;
 		else if(sel_bios | sel_sub | sel_fdcrom) cpu_din <= rom_q;
 		else if(sel_ram)    cpu_din <= ram_rd;
@@ -645,15 +597,8 @@ always @(posedge clk) begin
 	end
 	else if(io_rd) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
-		else if(sel_psg)    cpu_din <= (port[1:0] == 2'd2) ? psg_rd : 8'hFF;
-		else if(sel_ppi)    case(port[1:0])
-		                        2'd0: cpu_din <= slot_reg;
-		                        2'd1: cpu_din <= kbd_data;
-		                        2'd2: cpu_din <= ppi_c;
-		                        default: cpu_din <= 8'hFF;
-		                    endcase
+		else if(eng_oe)     cpu_din <= eng_q;   // PSG, PPI, mapper
 		else if(sel_rtc_d)  cpu_din <= rtc_q;
-		else if(sel_mapper) cpu_din <= {5'b11111, mapper[port[1:0]]};
 		else if(sel_prn)    cpu_din <= 8'hFF;   // no printer: BUSY
 	end
 end
