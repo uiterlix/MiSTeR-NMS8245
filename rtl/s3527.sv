@@ -1,25 +1,28 @@
 //============================================================================
 //  Yamaha S-3527 MSX-ENGINE (IC on the NMS 8245 main board)
 //
-//  One chip on the real board, one module here. Inside:
-//    - the wait generator: one wait state on every M1 cycle, no other waits
-//      (MSX Info 3/1988)
-//    - I/O decoding in 8-port blocks, hence the mirrors:
-//        90-97 printer, 98-9F VDP chip select, A0-A7 PSG, A8-AF PPI,
-//        FC-FF memory mapper; B4/B5 RTC chip selects
+//  One chip on the real board, one module here. Its blocks, from the
+//  functional diagram of the NMS 8245 service manual (U11 "MSX controller"):
+//    - clock buffer (the V9938's CPUCLK in, the Z80 clock out) and the wait
+//      generator: one wait state on every M1 cycle, no other waits (MSX
+//      Info 3/1988)
+//    - I/O decoding in 8-port blocks, hence the mirrors: 90-97 printer,
+//      98-9F VDP chip selects (VDPR/VDPW), A0-A7 PSG, A8-AF PPI
+//    - slot selection: ROMCS (slot 0), SLTSL1, SLTSL2 and, with the
+//      secondary slot register of slot 3 (FFFF, read back inverted), SLT30
+//      and SLT33; memory control (RAS/CAS/WE) of the user RAM in slot 3-2
 //    - the PPI (8255 function): primary slot register A8, keyboard row and
 //      column (A9), port C AA (keyboard row, cassette motor, CAPS LED, key
 //      click), bit set/reset AB
-//    - the PSG (YM2149 function) with joystick port multiplexing: port A
-//      reads the port selected by port B bit 6 and the cassette input
-//    - the secondary slot register of slot 3 (FFFF, read back inverted)
-//    - the memory mapper registers FC-FF (segment of the current page on
-//      MA14-MA16; unused upper bits read back as 1)
+//    - the PSG (YM2149 function) with the joystick interface: port A reads
+//      the port selected by port B bit 6 and the cassette input
+//    - the printer interface (no printer connected: reads FF, BUSY)
 //
-//  Outside it, as on the board: the keyboard matrix (keyboard.sv), the
-//  memory chips, the joystick ports (mouse.sv), the audio mixing of the PSG
-//  and key click pins (they leave the chip on separate pins), and the decoding
-//  of which ROM or RAM answers in a slot (nms8245_core.sv).
+//  Outside it, as on the board: the memory mapper, ROM control and RTC
+//  address latch (the M60003A gate array, m60003a.sv), the keyboard matrix
+//  (keyboard.sv), the memory chips, the joystick ports (mouse.sv), and the
+//  audio mixing of the PSG and key click pins (they leave the chip on
+//  separate pins).
 //
 //  This program is free software; you can redistribute it and/or modify it
 //  under the terms of the GNU General Public License as published by the Free
@@ -46,17 +49,17 @@ module s3527
 	input         rfsh_n,
 	output reg    wait_n,
 
-	// Slots of the current access
-	output  [1:0] prim,           // primary slot of the page
-	output  [1:0] sec,            // secondary slot of slot 3 for the page
+	// Slot selects of the current address (qualify with MREQ/RD/WR)
+	output        romcs,          // slot 0, pages 0 and 1 (system ROM)
+	output        sltsl1,         // cartridge slot 1
+	output        sltsl2,         // cartridge slot 2
+	output        slt30,          // slot 3-0
+	output        slt33,          // slot 3-3
+	output        ram_cs,         // slot 3-2: the user RAM (memory control)
 	output        sslot_sel,      // FFFF in slot 3: the secondary slot register
-	output  [2:0] seg,            // mapper segment of the page (MA14-MA16)
 
 	// I/O chip selects (address decode only, qualify with IORQ/RD/WR)
 	output        cs_vdp,
-	output        cs_prn,
-	output        cs_rtc_a,
-	output        cs_rtc_d,
 
 	// PPI pins
 	output  [3:0] kbd_row,
@@ -108,12 +111,9 @@ wire [7:0] port = a[7:0];
 
 wire sel_psg    = port[7:3] == 5'b10100;      // A0-A7
 wire sel_ppi    = port[7:3] == 5'b10101;      // A8-AF
-wire sel_mapper = port[7:2] == 6'b111111;     // FC-FF
+wire sel_prn    = port[7:3] == 5'b10010;      // 90-97
 
-assign cs_prn   = port[7:3] == 5'b10010;      // 90-97
 assign cs_vdp   = port[7:3] == 5'b10011;      // 98-9F
-assign cs_rtc_a = port == 8'hB4;
-assign cs_rtc_d = port == 8'hB5;
 
 //----------------------------------------------------------------------------
 // PPI
@@ -146,30 +146,21 @@ assign key_click   = ppi_c[7];
 reg [7:0] sslot3;
 
 wire [1:0] page = a[15:14];
-assign prim      = slot_reg[{page, 1'b0} +: 2];
-assign sec       = sslot3[{page, 1'b0} +: 2];
+wire [1:0] prim = slot_reg[{page, 1'b0} +: 2];
+wire [1:0] sec  = sslot3[{page, 1'b0} +: 2];
 assign sslot_sel = (a == 16'hFFFF) && (slot_reg[7:6] == 2'd3);
+
+assign romcs  = (prim == 2'd0) && ~a[15];
+assign sltsl1 = (prim == 2'd1);
+assign sltsl2 = (prim == 2'd2);
+assign slt30  = (prim == 2'd3) && (sec == 2'd0);
+assign slt33  = (prim == 2'd3) && (sec == 2'd3);
+assign ram_cs = (prim == 2'd3) && (sec == 2'd2) && ~sslot_sel;
 
 always @(posedge clk) begin
 	if(reset) sslot3 <= 8'h00;
 	else if(mem_wr_s & sslot_sel) sslot3 <= din;
 end
-
-//----------------------------------------------------------------------------
-// Memory mapper registers (128 KB of RAM on the board: 3 bits)
-//----------------------------------------------------------------------------
-reg [2:0] mapper[4];
-always @(posedge clk) begin
-	if(reset) begin
-		mapper[0] <= 3'd3;
-		mapper[1] <= 3'd2;
-		mapper[2] <= 3'd1;
-		mapper[3] <= 3'd0;
-	end
-	else if(io_wr_s & sel_mapper) mapper[port[1:0]] <= din[2:0];
-end
-
-assign seg = mapper[page];
 
 //----------------------------------------------------------------------------
 // PSG
@@ -211,13 +202,13 @@ wire [7:0] psg_rd = (psg_addr == 4'd14) ? psg_ioa : psg_q;
 //----------------------------------------------------------------------------
 // Read data
 //----------------------------------------------------------------------------
-assign oe = (mem_rd & sslot_sel) | (io_rd & (sel_psg | sel_ppi | sel_mapper));
+assign oe = (mem_rd & sslot_sel) | (io_rd & (sel_psg | sel_ppi | sel_prn));
 
 assign dout = mem_rd     ? ~sslot3 :
               sel_psg    ? ((port[1:0] == 2'd2) ? psg_rd : 8'hFF) :
               sel_ppi    ? (port[1:0] == 2'd0 ? slot_reg :
                             port[1:0] == 2'd1 ? kbd_col  :
                             port[1:0] == 2'd2 ? ppi_c    : 8'hFF) :
-                           {5'b11111, mapper[port[1:0]]};
+                           8'hFF;     // printer interface: no printer, BUSY
 
 endmodule

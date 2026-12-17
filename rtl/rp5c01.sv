@@ -1,7 +1,10 @@
 //============================================================================
 //  RP5C01 real time clock
 //
-//  Port B4 (write): register select, port B5 (read/write): data.
+//  The chip has four address pins A0-A3 and a 4-bit data bus; on the NMS
+//  8245 the gate array (m60003a.sv) latches the address written to port B4
+//  and selects the chip for port B5. Reads put the nibble on D0-D3, the
+//  upper data lines read 1 (pulled up on the board).
 //  Block 0 time, block 1 alarm / 12-24h / leap year, blocks 2 and 3 RAM,
 //  plus mode (D), test (E) and reset (F) registers. Reads return the nibble
 //  with the upper 4 bits set.
@@ -26,15 +29,15 @@ module rp5c01 #(parameter int CLK_HZ = 21328125)   // master clock (NMS 8245: 21
 (
 	input        clk,             // master clock, CLK_HZ
 	input        reset,
-	input        wr_addr,
-	input        wr_data,
-	input  [7:0] din,
-	output [7:0] dout,
+	input  [3:0] a,               // A0-A3 (register address)
+	input        wr,              // one-clock write strobe (CS and WR)
+	input  [3:0] din,             // D0-D3
+	output [3:0] dout,
 	input [64:0] rtc              // hps_io RTC: {toggle, BCD weekday, year, month, date, hour, min, sec}
 );
 
 
-reg  [3:0] regsel;
+wire [3:0] regsel = a;
 reg  [3:0] mode;               // TE AE M1 M0
 reg  [3:0] test;
 reg  [3:0] alarm[13];          // block 1 (reg 11 is the leap year counter, kept below)
@@ -55,7 +58,7 @@ initial begin
 	for(int r = 0; r < 13; r++) begin alarm[r] = 0; ram[0][r] = 0; ram[1][r] = 0; end
 	alarm[10] = 4'd1;          // 24-hour mode, as the BIOS leaves it (openMSX nms_8245.cmos)
 	fraction = 0; seconds = 0; minutes = 0; hours = 0; dayw = 0; days = 0; months = 0; years = 0; leap = 0;
-	mode = 4'h8; test = 0; regsel = 0;
+	mode = 4'h8; test = 0;
 end
 
 // read/write masks of blocks 0 and 1 (0-bits read as 0, writes ignored)
@@ -166,13 +169,11 @@ always @(posedge clk) begin
 	end
 
 	if(reset) begin
-		regsel <= 0;
 		mode   <= 4'h8;                // timer enabled
 		test   <= 0;
 	end
 	else begin
-		if(wr_addr) regsel <= din[3:0];
-		if(wr_data) begin
+		if(wr) begin
 			nib = din[3:0];
 			case(regsel)
 				4'd13: mode <= nib;
@@ -263,6 +264,6 @@ always @* begin
 	endcase
 end
 
-assign dout = {4'hF, rnib};
+assign dout = rnib;
 
 endmodule

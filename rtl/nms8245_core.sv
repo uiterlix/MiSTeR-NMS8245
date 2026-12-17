@@ -174,10 +174,9 @@ wire [7:0] port = cpu_a[7:0];
 // S-3527 MSX-ENGINE: wait generator, I/O decoding, PPI, PSG, slot and
 // mapper registers
 //----------------------------------------------------------------------------
-wire [1:0] prim, sec;
-wire [2:0] seg;
+wire       romcs, sltsl1, sltsl2, slt30, slt33, sel_ram;
 wire       sel_sslot;
-wire       sel_vdp, sel_prn, sel_rtc_a, sel_rtc_d;
+wire       sel_vdp;
 wire [7:0] eng_q;
 wire       eng_oe;
 wire [3:0] kbd_row;
@@ -206,14 +205,14 @@ s3527 engine
 	.m1_n(cpu_m1_n),
 	.rfsh_n(cpu_rfsh_n),
 	.wait_n(cpu_wait_n),
-	.prim(prim),
-	.sec(sec),
+	.romcs(romcs),
+	.sltsl1(sltsl1),
+	.sltsl2(sltsl2),
+	.slt30(slt30),
+	.slt33(slt33),
+	.ram_cs(sel_ram),
 	.sslot_sel(sel_sslot),
-	.seg(seg),
 	.cs_vdp(sel_vdp),
-	.cs_prn(sel_prn),
-	.cs_rtc_a(sel_rtc_a),
-	.cs_rtc_d(sel_rtc_d),
 	.kbd_row(kbd_row),
 	.kbd_col(kbd_data),
 	.cas_motor_n(cas_motor_n),
@@ -255,24 +254,46 @@ assign port1_n = (mouse_port == 2'd1) ? mouse_n : joy1_n;
 assign port2_n = (mouse_port == 2'd2) ? mouse_n : joy2_n;
 
 //----------------------------------------------------------------------------
-// Which ROM or RAM answers in a slot (board decoding)
+// M60003A gate array: memory mapper, ROM control, RTC control, floppy drive
+// control (the FDC chip select; the disk registers are still in rtl/fdc)
 //----------------------------------------------------------------------------
-wire [1:0] page = cpu_a[15:14];
+wire [2:0]  seg;
+wire        sel_sysrom;
+wire [15:0] rom_a;
+wire [3:0]  rtc_a;
+wire        sel_rtc, rtc_wr;
+wire        sel_fdcreg;
+wire [7:0]  ga_q;
+wire        ga_oe;
 
-wire sel_bios   = (prim == 2'd0) && ~cpu_a[15];
-wire sel_sub    = (prim == 2'd3) && (sec == 2'd0) && (page == 2'd0);
-wire sel_ram    = (prim == 2'd3) && (sec == 2'd2) && ~sel_sslot;
-wire sel_fdcrom = (prim == 2'd3) && (sec == 2'd3) && (page == 2'd1);
-wire sel_fdcreg = (prim == 2'd3) && (sec == 2'd3) && (page == 2'd1 || page == 2'd2) && (cpu_a[13:3] == 11'h7FF);
+m60003a gate_array
+(
+	.clk(clk),
+	.reset(reset),
+	.a(cpu_a),
+	.din(cpu_dout),
+	.dout(ga_q),
+	.oe(ga_oe),
+	.iorq_n(cpu_iorq_n),
+	.rd_n(cpu_rd_n),
+	.wr_n(cpu_wr_n),
+	.m1_n(cpu_m1_n),
+	.romcs(romcs),
+	.slt30(slt30),
+	.slt33(slt33),
+	.seg(seg),
+	.rom_oe(sel_sysrom),
+	.rom_a(rom_a),
+	.rtc_a(rtc_a),
+	.rtc_cs(sel_rtc),
+	.rtc_wr(rtc_wr),
+	.fdc_sel(sel_fdcreg)
+);
 
 //----------------------------------------------------------------------------
-// System ROM (64 KB) in SDRAM at 6.5 MB, read like a cartridge ROM (see
+// System ROM (64 KB, U7) in SDRAM at 6.5 MB, read like a cartridge ROM (see
 // SDRAM below); main RAM (128 KB) in block RAM
 //----------------------------------------------------------------------------
-wire        sel_sysrom = sel_bios | sel_sub | sel_fdcrom;
-wire [15:0] rom_a = sel_sub    ? {2'b10, cpu_a[13:0]} :
-                    sel_fdcrom ? {2'b11, cpu_a[13:0]} :
-                                 {1'b0,  cpu_a[14:0]};
 
 // Power-on RAM pattern as measured on a real 8245 (openMSX initialContent):
 // (00 FF) x 128 followed by (FF 00) x 128, repeating every 512 bytes. The
@@ -325,14 +346,14 @@ philips_fdc #(.CLK_HZ(CLK_HZ)) fdc
 //----------------------------------------------------------------------------
 // RTC (RP5C01)
 //----------------------------------------------------------------------------
-wire [7:0] rtc_q;
+wire [3:0] rtc_q;
 rp5c01 #(.CLK_HZ(CLK_HZ)) rtc_chip
 (
 	.clk(clk),
 	.reset(reset),
-	.wr_addr(io_wr_s & sel_rtc_a),
-	.wr_data(io_wr_s & sel_rtc_d),
-	.din(cpu_dout),
+	.a(rtc_a),
+	.wr(rtc_wr),
+	.din(cpu_dout[3:0]),
 	.dout(rtc_q),
 	.rtc(rtc)
 );
@@ -395,8 +416,8 @@ assign cpu_int_n = ~vdp_int;
 //----------------------------------------------------------------------------
 // Cartridge slots 1 and 2 (not expanded)
 //----------------------------------------------------------------------------
-wire sel_cart1 = (prim == 2'd1);
-wire sel_cart2 = (prim == 2'd2);
+wire sel_cart1 = sltsl1;
+wire sel_cart2 = sltsl2;
 
 wire        c1_rom_rd, c2_rom_rd, c1_scc_rd, c2_scc_rd, c1_ram_wr, c2_ram_wr, c1_sram, c2_sram;
 wire  [6:0] c1_sblk, c2_sblk;
@@ -616,9 +637,9 @@ always @(posedge clk) begin
 	end
 	else if(io_rd) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
-		else if(eng_oe)     cpu_din <= eng_q;   // PSG, PPI, mapper
-		else if(sel_rtc_d)  cpu_din <= rtc_q;
-		else if(sel_prn)    cpu_din <= 8'hFF;   // no printer: BUSY
+		else if(eng_oe)     cpu_din <= eng_q;   // PSG, PPI, printer
+		else if(ga_oe)      cpu_din <= ga_q;    // mapper
+		else if(sel_rtc)    cpu_din <= {4'hF, rtc_q};   // D4-D7 pulled up
 	end
 end
 

@@ -10,10 +10,11 @@ generic or "enhanced" MSX. Behaviour is checked against
 | Part | Implementation | Status |
 |---|---|---|
 | Z80 @ 3.55 MHz + M1 wait (Zilog Z0840004PSC) | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
-| S-3527 MSX-ENGINE: M1 wait, I/O decoding, PPI, slot 3 expansion, mapper registers | `rtl/s3527.sv` | done |
+| S-3527 MSX-ENGINE: M1 wait, I/O decoding, slot selects, PPI, printer interface | `rtl/s3527.sv` | done |
+| M60003A gate array: memory mapper, ROM control, RTC control, FDC select | `rtl/m60003a.sv` | done (the disk registers are still in `rtl/fdc`) |
 | S-3527 PSG (YM2149) | `rtl/sound/psg.sv` | done, after openMSX: the same output as openMSX step for step (see below); port directions ignored, like the S-3527 |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | SDRAM at 6.5 MB | done |
-| 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern (`rtl/ram_init.mif`) |
+| 128 KB RAM (mapper in the gate array) | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern (`rtl/ram_init.mif`) |
 | V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
@@ -99,8 +100,11 @@ ignores.
 NMS8245.sv            MiSTer glue: hps_io, PLL, T80, video mixer, OSD
 rtl/nms8245_core.sv   main board: chip wiring, slot contents, memories,
                       SDRAM, audio mixing
-rtl/s3527.sv          S-3527 MSX-ENGINE: M1 wait, I/O decoding, PPI, PSG with the
-                      joystick port switch, slot 3 expansion, mapper registers
+rtl/s3527.sv          S-3527 MSX-ENGINE: M1 wait, I/O decoding, slot selects (with
+                      the slot 3 expansion), PPI, PSG with the joystick port
+                      switch, printer interface
+rtl/m60003a.sv        M60003A gate array: memory mapper, ROM control, RTC address
+                      latch and select, FDC select
 rtl/vdp/v9938.sv      video chip: timing, display, CPU access, status, CPUCLK
                       (the Z80 clock, XTAL / 6)
 rtl/vdp/vram.sv       the 128 KB VRAM (four 64K x 4 DRAMs on the board)
@@ -108,7 +112,7 @@ rtl/vdp/vdp_cmd.sv    V9938 command engine
 rtl/vdp/vdp_spr.sv    sprites
 rtl/vdp/vdp_slots.svh VRAM access slot tables (generated, tools/gen_vdp_slots.py)
 rtl/keyboard.sv       PS/2 to MSX keyboard matrix
-rtl/rp5c01.sv         real time clock
+rtl/rp5c01.sv         real time clock (address pins A0-A3, 4-bit data)
 rtl/fdc/philips_fdc.sv WD2793, Philips register glue, drive mechanics (one module:
                       the controller reads the track by position, as in openMSX,
                       not through drive pins)
@@ -149,6 +153,17 @@ What the core is checked against besides openMSX:
   (unused bits 1), PSG port directions ignored, the power-up RAM pattern,
   the sub ROM without mirrors, and the disk ROM in page 1 only with FDC
   registers in pages 1 and 2. The core follows all of them.
+- **Functional diagram in the same service manual** (pages 10-12): which
+  block sits in which chip. The S-3527 has the clock buffer, wait, memory
+  control, page and slot selection (ROMCS, SLTSL1/2, SLT30, SLT33), PPI,
+  PSG, joystick, cassette and printer interfaces; the M60003A gate array
+  (U2) has the memory mapper, the DRAM row/column address selector, ROM
+  control, RTC control and floppy drive control (FDC-CS, side, motor,
+  drive selects, read data, INTRQ/DRQ); the V9938 gets the 21.328125 MHz
+  crystal and drives the VRAM (U16-U19) and the CPU clock (through a
+  buffer to the S-3527's clock input); the WD2793 reaches the drive only
+  through STEP/DIR/WG/WD and the drive's status lines. The core's modules
+  follow these boundaries.
 - **msx.org wiki**: Zilog Z8400APS CPU, keyboard variants (/00 Dutch
   QWERTY, /16 Spanish with Ñ, /19 French AZERTY; the Phonola NMS 8245 is
   a rebadged /00).

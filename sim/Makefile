@@ -31,6 +31,7 @@ CORE = ../rtl/nms8245_core.sv \
        ../rtl/vdp/v9938.sv \
        ../rtl/vdp/vram.sv \
        ../rtl/s3527.sv \
+       ../rtl/m60003a.sv \
        ../rtl/sound/psg.sv
 
 AZ80_DIRS  = toplevel control alu registers bus
