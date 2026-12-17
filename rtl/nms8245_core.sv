@@ -639,7 +639,7 @@ always @(posedge clk) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
 		else if(eng_oe)     cpu_din <= eng_q;   // PSG, PPI, printer
 		else if(ga_oe)      cpu_din <= ga_q;    // mapper
-		else if(sel_rtc)    cpu_din <= {4'hF, rtc_q};   // D4-D7 pulled up
+		else if(sel_rtc)    cpu_din <= {4'hF, rtc_q};   // RTC drives D0-D3 only
 	end
 end
 

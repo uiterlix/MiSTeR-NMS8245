@@ -18,10 +18,19 @@
 //      Philips disk registers at 7FF8-7FFF of slot 3-3, pages 1 and 2
 //      (the registers themselves are still modelled in rtl/fdc)
 //
-//  Not modelled: RSEL (an output to the S-3527 memory control whose exact
-//  function the manual does not describe; the RAM select of slot 3-2 is
-//  taken from the S-3527 here), the DRAM address multiplexing (the RAM is
-//  block RAM), FDC-CLK.
+//  Pins from the main board schematic (service manual page 17): A0-A15,
+//  D0-D7, MREQ, IORQ, RD, WR, M1, RFSH, RESET, CS1, ROMCS and two slot 3
+//  selects from the S-3527, its CAS and MUX; out: ROMCE and MSL to the ROM,
+//  L0-L7 (DRAM row/column address) and CAS1/CAS2 to the two 64 KB RAM
+//  banks, RTC A0-A3 and RTC CS, RSEL to the S-3527, and to the disk side
+//  FDC-CS, MOTOR-ON, SIDE-SL, DS0, DS1, IN-USE, FDC-CLK (from the 4 MHz
+//  crystal X1 on the gate array) and RDATA in/out, with DRQ and INTRQ
+//  from the WD2793 coming back in.
+//
+//  Not modelled: RSEL (by the functional diagram an input of the S-3527's
+//  memory control, so most likely the RAM select; the core takes the RAM
+//  select of slot 3-2 from the S-3527 for now), the DRAM address
+//  multiplexing and CAS1/CAS2 (the RAM is block RAM), FDC-CLK and RDATA.
 //
 //  This program is free software; you can redistribute it and/or modify it
 //  under the terms of the GNU General Public License as published by the Free

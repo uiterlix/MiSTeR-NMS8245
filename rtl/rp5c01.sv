@@ -3,8 +3,8 @@
 //
 //  The chip has four address pins A0-A3 and a 4-bit data bus; on the NMS
 //  8245 the gate array (m60003a.sv) latches the address written to port B4
-//  and selects the chip for port B5. Reads put the nibble on D0-D3, the
-//  upper data lines read 1 (pulled up on the board).
+//  and selects the chip for port B5 (RTC CS). The chip drives D0-D3 only;
+//  the core reads D4-D7 as 1, as openMSX does.
 //  Block 0 time, block 1 alarm / 12-24h / leap year, blocks 2 and 3 RAM,
 //  plus mode (D), test (E) and reset (F) registers. Reads return the nibble
 //  with the upper 4 bits set.
