@@ -97,11 +97,13 @@ ignores.
 
 ```
 NMS8245.sv            MiSTer glue: hps_io, PLL, T80, video mixer, OSD
-rtl/nms8245_core.sv   main board: CPU clock, chip wiring, slot contents, memories,
+rtl/nms8245_core.sv   main board: chip wiring, slot contents, memories,
                       SDRAM, audio mixing
 rtl/s3527.sv          S-3527 MSX-ENGINE: M1 wait, I/O decoding, PPI, PSG with the
                       joystick port switch, slot 3 expansion, mapper registers
-rtl/vdp/v9938.sv      video chip: timing, display, CPU access, status
+rtl/vdp/v9938.sv      video chip: timing, display, CPU access, status, CPUCLK
+                      (the Z80 clock, XTAL / 6)
+rtl/vdp/vram.sv       the 128 KB VRAM (four 64K x 4 DRAMs on the board)
 rtl/vdp/vdp_cmd.sv    V9938 command engine
 rtl/vdp/vdp_spr.sv    sprites
 rtl/vdp/vdp_slots.svh VRAM access slot tables (generated, tools/gen_vdp_slots.py)

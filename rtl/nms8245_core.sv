@@ -143,16 +143,9 @@ module nms8245_core #(
 	output        SDRAM_CKE
 );
 
-//----------------------------------------------------------------------------
-// Clock enables: CPU = clk/6, the V9938's CPUCLK output on the board. The
-// PSG is fed the CPU clock enable (the YM2149
-// model divides internally, equivalent to the 1.79 MHz PSG clock on the board).
-//----------------------------------------------------------------------------
-reg [2:0] div6 = 0;
-always @(posedge clk) div6 <= (div6 == 3'd5) ? 3'd0 : div6 + 3'd1;
-
-assign cpu_ce_p = (div6 == 3'd0);
-assign cpu_ce_n = (div6 == 3'd3);
+// The CPU clock (cpu_ce_p / cpu_ce_n) is the V9938's CPUCLK output (see
+// the VDP below). The PSG in the S-3527 is fed the CPU clock enable (the
+// YM2149 model divides internally, as the 1.79 MHz PSG clock on the board).
 
 //----------------------------------------------------------------------------
 // Bus cycle decoding (for the memories and chips outside the S-3527)
@@ -349,6 +342,10 @@ rp5c01 #(.CLK_HZ(CLK_HZ)) rtc_chip
 //----------------------------------------------------------------------------
 wire [7:0] vdp_q;
 wire       vdp_int;
+wire [16:0] va_addr, vb_addr;
+wire        va_we;
+wire  [7:0] va_wdata, va_q, vb_q;
+
 v9938 vdp
 (
 	.clk(clk),
@@ -370,7 +367,27 @@ v9938 vdp
 	.vs(vga_vs),
 	.hblank(vga_hblank),
 	.vblank(vga_vblank),
+	.va_addr(va_addr),
+	.va_we(va_we),
+	.va_wdata(va_wdata),
+	.va_q(va_q),
+	.vb_addr(vb_addr),
+	.vb_q(vb_q),
+	.cpu_ce_p(cpu_ce_p),
+	.cpu_ce_n(cpu_ce_n),
 	.too_fast()
+);
+
+// VRAM: four 64K x 4 DRAMs on the board
+vram vram_chips
+(
+	.clk(clk),
+	.a_addr(va_addr),
+	.a_we(va_we),
+	.a_wdata(va_wdata),
+	.a_q(va_q),
+	.b_addr(vb_addr),
+	.b_q(vb_q)
 );
 
 assign cpu_int_n = ~vdp_int;

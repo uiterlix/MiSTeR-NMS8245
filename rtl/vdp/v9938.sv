@@ -27,8 +27,13 @@
 
 module v9938
 (
-	input            clk,          // 21.477270 MHz VDP clock
+	input            clk,          // master clock (XTAL: 21.328125 MHz on the NMS 8245)
 	input            reset,
+
+	// CPUCLK: the Z80 clock (XTAL / 6), as clock enables for its rising
+	// and falling edge
+	output           cpu_ce_p,
+	output           cpu_ce_n,
 
 	// CPU interface
 	input      [1:0] port,         // port of the current access (A1:A0)
@@ -50,6 +55,15 @@ module v9938
 	output reg       vs,
 	output reg       hblank,
 	output reg       vblank,
+
+	// VRAM (four 64K x 4 DRAMs on the board, vram.sv): CPU / command
+	// engine side and display side, data one clock after the address
+	output reg [16:0] va_addr,
+	output reg       va_we,
+	output reg [7:0] va_wdata,
+	input      [7:0] va_q,
+	output reg [16:0] vb_addr,
+	input      [7:0] vb_q,
 
 	// Debug
 	output reg       too_fast      // a CPU VRAM request was lost
@@ -176,22 +190,15 @@ localparam PAL_DELAY = 3, R7_DELAY = 2;   // see the palette lookup below
 assign ce_pix = ~hcnt[0] ^ PAL_DELAY[0];   // samples each pixel at the same hcnt as without the delay
 
 //============================================================================
-// VRAM: port A = CPU (and later the command engine), port B = display
+// CPUCLK: XTAL / 6 (the 8245's Z80 runs from this pin, 3.5547 MHz)
 //============================================================================
-reg  [7:0] vram[131072];
+reg [2:0] div6 = 0;
+always @(posedge clk) div6 <= (div6 == 3'd5) ? 3'd0 : div6 + 3'd1;
 
-reg [16:0] va_addr;
-reg  [7:0] va_wdata;
-reg        va_we;
-reg  [7:0] va_q;
-always @(posedge clk) begin
-	if(va_we) vram[va_addr] <= va_wdata;
-	va_q <= vram[va_addr];
-end
+assign cpu_ce_p = (div6 == 3'd0);
+assign cpu_ce_n = (div6 == 3'd3);
 
-reg [16:0] vb_addr;
-reg  [7:0] vb_q;
-always @(posedge clk) vb_q <= vram[vb_addr];
+// VRAM ports: see vram.sv (port A = CPU and command engine, port B = display)
 
 //============================================================================
 // CPU VRAM access through the access slots
