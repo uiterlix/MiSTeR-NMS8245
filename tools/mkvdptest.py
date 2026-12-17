@@ -16,6 +16,7 @@ when it starts setting one up:
     12 raster: border colour and palette rewritten every line, one T-state
        later each line (the CPU is locked to the raster first)
     13 raster: IM 2 line interrupts changing the border colour from a HALT loop
+    14 split screen: line interrupts changing R#23 and R#18, with sprites
 
 Every screen has a white pixel at display position (0,0), the first one
 from the top-left (tools/cmp_openmsx.py aligns on it). Screenshots taken a
@@ -139,8 +140,9 @@ def regs(vals):
 
 BASE_REGS = {8: 0x08, 9: 0x00, 10: 0, 11: 0, 12: 0, 13: 0, 15: 0, 18: 0, 19: 0, 23: 0}
 
-def screen(n, r):
-    marker(n)
+def screen(n, r, mark=True):
+    if mark:
+        marker(n)
     wreg(1, 0x00)                                       # display off while setting up
     rr = dict(BASE_REGS); rr.update(r)
     rr1 = rr.pop(1)
@@ -330,7 +332,7 @@ def setreg_t(r, v):                                     # 40 T
 
 # 12 G4: border colour (R#7) and palette entry 1 rewritten every line, one
 # T-state later each line
-r1 = screen(0x0C, {0: 0x06, 1: 0x40, 2: 0x1F, 7: 0x04, 8: 0x0A, 9: 0x80})
+r1 = screen(0x0C, {0: 0x06, 1: 0x40, 2: 0x1F, 7: 0x04, 8: 0x0A, 9: 0x80}, mark=False)
 palette('pal_std')
 vdpcmd(dx=0, dy=0, nx=256, ny=212, clr=0x11, cmd=0xC0)  # colour 1 everywhere
 vdpcmd(dx=0, dy=0, nx=128, ny=106, clr=0x77, cmd=0xC0)  # a quarter in colour 7
@@ -338,8 +340,9 @@ vdpcmd(dx=0, dy=0, clr=15, cmd=0x50)                    # white anchor
 wait_ce()
 wreg(1, r1)
 lock()                                                  # t = 0: 33 T after the VR read
+marker(0x0C)                                            # after the lock: the screenshot is phase-locked too  20
 emit(0x1E, 40)                                          # LD E,40 (frames)      8
-t = 33 + 8
+t = 33 + 20 + 8
 delay(40 * LINE - t)                                    # to 40 lines after the VR line
 frame = here()                                          # frame loop: exactly FRAME T
 emit(0x06, 192, 0x0E, 0x20)                             # LD B,192 / LD C,20h   16
@@ -359,7 +362,7 @@ wreg(15, 0)
 # 13 G4: IM 2 line interrupts at seven lines, the handler sets the border colour;
 # the main program HALTs
 LINES = [30, 61, 92, 123, 154, 185, 205]
-r1 = screen(0x0D, {0: 0x16, 1: 0x40, 2: 0x1F, 7: 0x04, 8: 0x0A, 9: 0x80, 19: LINES[0]})
+r1 = screen(0x0D, {0: 0x16, 1: 0x40, 2: 0x1F, 7: 0x04, 8: 0x0A, 9: 0x80, 19: LINES[0]}, mark=False)
 wait_ce()
 emit(0x21); ref('isr')                                  # vector at F1FF -> isr
 emit(0x22); w16(0xF1FF)
@@ -368,6 +371,7 @@ emit(0x3E, 40, 0x32); w16(0xF301)                       # frames to go
 emit(0x3E, 0xF1, 0xED, 0x47, 0xED, 0x5E)                # LD I,F1h / IM 2
 wreg(1, r1)
 lock()
+marker(0x0D)
 wreg(15, 1)                                             # S#1 for the handler
 emit(0x3E, 0x99, 0xDB, 0x99)                            # clear FH
 emit(0xFB)                                              # EI
@@ -379,8 +383,82 @@ wreg(0, 0x06)                                           # IE1 off
 wreg(15, 0)
 emit(0xED, 0x56)                                        # IM 1
 
+# 14 G4: split screen: line interrupts change R#23 (vertical scroll) and R#18
+# (adjust) mid-screen over a bar pattern with mode 2 sprites; a vblank
+# interrupt restores them every frame and counts the frames
+SPLITS = [(40, 30, 0x03), (80, 100, 0xFD), (120, 7, 0x00), (160, 200, 0x0A), (190, 60, 0x00)]   # (R#19, R#23, R#18)
+r1 = screen(0x0E, {0: 0x16, 1: 0x62, 2: 0x1F, 5: 0xEF, 6: 0x0F, 7: 0x05, 8: 0x08, 9: 0x80, 19: SPLITS[0][0]},
+            mark=False)
+copy(0x7800, 'sprpat', 256)
+copy(0x7400, 'spcol', 16 * 12)
+copy(0x7600, 'sat3', 4 * 13)
+vdpcmd(dx=0, dy=0, nx=256, ny=256, clr=0x44, cmd=0xC0)  # the whole page, also the lines scrolled in
+for i in range(16):
+    vdpcmd(dx=i * 16, dy=0, nx=8, ny=256, clr=(i * 0x11) if i != 15 else 0xEE, cmd=0xC0)
+for y in range(4, 256, 12):
+    vdpcmd(dx=0, dy=y, nx=256, ny=2, clr=0x99 if (y // 12) % 2 else 0x22, cmd=0xC0)
+vdpcmd(dx=0, dy=0, clr=15, cmd=0x50)                    # white anchor
+wait_ce()
+emit(0x21); ref('isr2')
+emit(0x22); w16(0xF1FF)
+emit(0xAF, 0x32); w16(0xF300)
+emit(0x3E, 40, 0x32); w16(0xF301)
+emit(0x3E, 0xF1, 0xED, 0x47, 0xED, 0x5E)                # I = F1h, IM 2
+wreg(1, r1 & 0xDF)                                      # display on, IE0 still off
+lock()
+marker(0x0E)
+wreg(15, 1)
+emit(0x3E, 0x99, 0xDB, 0x99)                            # clear FH
+wreg(15, 0)
+emit(0xDB, 0x99)                                        # clear F
+wreg(15, 1)
+wreg(1, r1)                                             # IE0 on (R#1 bit 5)
+emit(0xFB)
+hl2 = here()
+emit(0x76, 0x3A); w16(0xF301)
+emit(0xB7); jr(0x20, hl2)
+emit(0xF3)
+wreg(0, 0x06)
+wreg(1, 0x42)
+wreg(15, 0)
+wreg(23, 0)
+wreg(18, 0)
+emit(0xED, 0x56)
+
 marker(0xFF)
 emit(0x18, 0xFE)                                        # JR $
+
+# screen 14 handler: FH -> next split; F -> restore and count the frame
+label('isr2')
+emit(0xF5, 0xE5)
+emit(0xDB, 0x99, 0x0F)                                  # IN A,(99) (S#1) / RRCA
+jl = len(out); emit(0x38, 0)                            # JR C,line
+for v, r in ((0, 15),):
+    pass
+emit(0x3E, 0x00, 0xD3, 0x99, 0x3E, 0x8F, 0xD3, 0x99)    # R#15 = 0
+emit(0xDB, 0x99)                                        # S#0: clears F
+emit(0x3E, 0x01, 0xD3, 0x99, 0x3E, 0x8F, 0xD3, 0x99)    # R#15 = 1
+for r, v in ((23, 0), (18, 0), (19, SPLITS[0][0]), (0, 0x16)):
+    emit(0x3E, v, 0xD3, 0x99, 0x3E, 0x80 | r, 0xD3, 0x99)
+emit(0xAF, 0x32); w16(0xF300)                           # index = 0
+emit(0x21); w16(0xF301); emit(0x35)                     # frames - 1
+emit(0xE1, 0xF1, 0xFB, 0xED, 0x4D)
+out[jl + 1] = (here() - (BASE + jl + 2)) & 0xFF
+# line: wait for the next line's left border, so R#23 changes before that
+# line's display and sprite scan (a change in the middle of a line is where
+# openMSX 18 and 22 differ, and openMSX checks sprites at the end of a line)
+filler(100)
+# entry = table + 3 * index: R#23, R#18, next R#19
+emit(0x3A); w16(0xF300)
+emit(0x6F, 0x87, 0x85, 0xC6); r2lo = len(out); emit(0)  # LD L,A / ADD A,A / ADD A,L / ADD A,low
+emit(0x6F, 0x26); r2hi = len(out); emit(0)
+for r in (23, 18, 19):
+    emit(0x7E, 0xD3, 0x99, 0x3E, 0x80 | r, 0xD3, 0x99, 0x23)   # LD A,(HL) / OUT / LD A,r / OUT / INC HL
+emit(0x3A); w16(0xF300)
+emit(0x3C, 0x32); w16(0xF300)                           # index + 1
+emit(0xFE, len(SPLITS)); jr(0x20, here() + 2 + 8)       # last split: IE1 off until vblank
+emit(0x3E, 0x06, 0xD3, 0x99, 0x3E, 0x80, 0xD3, 0x99)
+emit(0xE1, 0xF1, 0xFB, 0xED, 0x4D)
 
 # IM 2 handler: border = colour of this entry, R#19 = next line; after the
 # last line of a frame count the frames down
@@ -470,6 +548,17 @@ for i, ln in enumerate(LINES):
     emit([0x0F, 0x08, 0x02, 0x0A, 0x05, 0x0D, 0x0E][i], LINES[(i + 1) % len(LINES)])
 out[ref_lo] = labels['isrtab'] & 0xFF
 out[ref_hi] = labels['isrtab'] >> 8
+align256()
+label('isr2tab')
+for i, (l, v23, v18) in enumerate(SPLITS):
+    emit(v23, v18, SPLITS[(i + 1) % len(SPLITS)][0])
+out[r2lo] = labels['isr2tab'] & 0xFF
+out[r2hi] = labels['isr2tab'] >> 8
+label('sat3')
+for (y, x, pat) in [(10, 20, 0), (36, 60, 4), (78, 100, 8), (118, 140, 12), (150, 180, 16), (185, 220, 20),
+                    (60, 30, 24), (100, 70, 28), (140, 110, 0), (170, 150, 4), (200, 190, 8), (25, 230, 12)]:
+    emit(y, x, pat, 0)
+emit(0xD8)
 for name, b in cmd_blocks:
     label(name)
     emit(*b)

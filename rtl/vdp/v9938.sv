@@ -156,9 +156,11 @@ always @(posedge clk) begin
 		vadj       <= 4'd7;
 	end
 	else begin
+		// A new horizontal adjust takes effect where the processing of a
+		// line starts, 144 + adjust ticks into it (openMSX syncAtNextLine)
+		if(hcnt == reset_tick) hadj <= R[18][3:0] ^ 4'd7;
 		if(hcnt == TICKS - 1) begin
 			hcnt <= 0;
-			hadj <= R[18][3:0] ^ 4'd7;
 			if(vcnt == lines_per_frame - 1'd1) begin
 				vcnt       <= 0;
 				pal_timing <= R[9][1];

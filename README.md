@@ -155,7 +155,8 @@ R#23 scrolling, G7 (256 colours), G6 and G5, and two raster screens: the
 CPU locks itself to the raster (HR scanned with a 229-T-state loop, then VR
 once per line), then rewrites the border colour and a palette entry every
 line one T-state later each line, or takes IM 2 line interrupts from a HALT
-loop that change the border colour. It writes a marker to I/O port
+loop that change the border colour, and a split screen whose line interrupts
+change R#23 and R#18 over a bar pattern with sprites. It writes a marker to I/O port
 2Eh as each screen starts; screenshots are taken a fixed time after each
 marker on both sides and compared pixel by pixel (512 per line):
 
@@ -165,13 +166,22 @@ marker on both sides and compared pixel by pixel (512 per line):
         --out simframes --marks marks.log > sim.txt
     python3 tools/cmp_vdptest.py sim.txt marks.log shots
 
-All thirteen screens match openMSX 18.0 with 0 differing pixels, after these
+All fourteen screens match openMSX 18.0 with 0 differing pixels, after these
 fixes: colour 0 in G7 was transparent, the G5 border colours were on the
 wrong pixels, and mid-line changes now land where openMSX puts them (the
 palette is looked up 3 clocks after a pixel's colour index is known and R#7
 2 clocks after it was written; in the 256-dot modes the display area changes
 per dot, a dot taking the colour of its second half). Interrupt acceptance
-and line interrupt timing matched from the start. (The screens change later in the simulation than in
+and line interrupt timing matched from the start. A new R#18 takes effect
+where the processing of a line starts (144 + adjust ticks into it), as in
+openMSX.
+
+Two differences are by design, so the split screen changes R#23 during
+horizontal blanking: an R#23 change in the middle of a line shows from the
+first 8-pixel group that starts at least 16 ticks later (openMSX 22, which
+the core follows; 18 switches earlier), and the core selects the sprites of
+the next line during the line, at the attribute-scan slots, while openMSX
+checks a whole line at its end (an approximation, its source says). (The screens change later in the simulation than in
 openMSX 18: the test waits 40 frames by polling S#0, and in the core one of
 three of those reads falls in the window that loses F, as openMSX 22 models
 from measurements; openMSX 18 has no such window.)
@@ -287,8 +297,8 @@ in openMSX, which counts only one.
 2. **Z80 accuracy.** Instruction results and timing match openMSX (see
    above), MEMPTR included. Still open: interrupt acceptance timing.
 3. **V9938.** Done except the items above; every screen mode compared with
-   openMSX screenshots, raster effects included (see above). Next: more
-   raster cases (R#23/R#18 mid-screen, sprites in split screens).
+   openMSX screenshots, raster effects and split screens included (see
+   above).
 4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
 5. **RTC.** Time keeping and initialisation from the MiSTer clock done
    (files get the right date). Next: saving the battery-backed memory
