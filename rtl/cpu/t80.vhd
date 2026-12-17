@@ -505,6 +505,7 @@ begin
 							A(7 downto 0) <= WZ(7 downto 0);
                         PC(15 downto 8) <= unsigned(DI_Reg);
 							PC(7 downto 0) <= unsigned(WZ(7 downto 0));
+                        WZ(15 downto 8) <= DI_Reg;   -- MEMPTR = target (JP nn, RET)
                     elsif JumpXY = '1' then
                         A <= RegBusC;
                         PC <= unsigned(RegBusC);
@@ -600,17 +601,17 @@ begin
                     if I_CCF = '1' then
                         -- CCF
                         F(Flag_C) <= not F(Flag_C);
-                        F(Flag_Y) <= ACC(5);
+                        F(Flag_Y) <= F(Flag_Y) or ACC(5);   -- NMOS Z80: X/Y = (F | A), as openMSX
                         F(Flag_H) <= F(Flag_C);
-                        F(Flag_X) <= ACC(3);
+                        F(Flag_X) <= F(Flag_X) or ACC(3);
                         F(Flag_N) <= '0';
                     end if;
                     if I_SCF = '1' then
                         -- SCF
                         F(Flag_C) <= '1';
-                        F(Flag_Y) <= ACC(5);
+                        F(Flag_Y) <= F(Flag_Y) or ACC(5);
                         F(Flag_H) <= '0';
-                        F(Flag_X) <= ACC(3);
+                        F(Flag_X) <= F(Flag_X) or ACC(3);
                         F(Flag_N) <= '0';
                     end if;
                 end if;
@@ -908,11 +909,12 @@ begin
     end process;
 
     RegAddrA <=
-            -- 16 bit increment/decrement
-            Alternate & IncDec_16(1 downto 0) when (TState = 2 or
-                (TState = 3 and MCycle = "001" and IncDec_16(2) = '1')) and XY_State = "00" else
+            -- 16 bit increment/decrement (an IX/IY prefix only replaces HL:
+            -- DD 13 is INC DE, not INC BC as the original T80 did)
             XY_State(1) & "11" when (TState = 2 or
-                (TState = 3 and MCycle = "001" and IncDec_16(2) = '1')) and IncDec_16(1 downto 0) = "10" else
+                (TState = 3 and MCycle = "001" and IncDec_16(2) = '1')) and XY_State /= "00" and IncDec_16(1 downto 0) = "10" else
+            Alternate & IncDec_16(1 downto 0) when (TState = 2 or
+                (TState = 3 and MCycle = "001" and IncDec_16(2) = '1')) else
             -- EX HL,DL
             Alternate & "10" when ExchangeDH = '1' and TState = 3 else
             Alternate & "01" when (ExchangeDH = '1' or I_MULU = '1') and TState = 4 else

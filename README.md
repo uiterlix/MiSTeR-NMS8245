@@ -9,7 +9,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 
 | Part | Implementation | Status |
 |---|---|---|
-| Z80 @ 3.58 MHz + M1 wait | T80 (`rtl/cpu`) | works (passes ZEXALL per its author); `z80test` still to run |
+| Z80 @ 3.58 MHz + M1 wait | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
 | S-3527 MSX-ENGINE: PPI, slots, mapper | `rtl/nms8245_core.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/ym2149.sv` | done (port directions ignored on read, like the S-3527) |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
@@ -220,12 +220,33 @@ the I/O cycle, so `OUT (C),r` writes show 2 T-states later than `OUT (n),A`
 ones.) Once the offset is a few tens of microseconds, an interrupt arrives
 at a different instruction and the runs part.
 
+### Instruction test
+
+`tools/mkz80test.py` writes a cartridge that runs nearly every Z80
+instruction (main, CB, ED, DD/FD with the undocumented IXH/IXL forms,
+DDCB/FDCB: 1,827 cases) and writes the registers after each one to I/O
+ports; `tools/cmp_z80test.py` compares an openMSX run with a simulation run
+case by case, values and T-states:
+
+    python3 tools/mkz80test.py z80test.rom cases.txt
+    IOLOG=omsx.log IOLOG_SECONDS=6 openmsx -machine Philips_NMS_8245 -cart z80test.rom -script tools/openmsx_iolog.tcl
+    sim/obj_boot_t80/Vsim_system --rom ... --cart1 z80test.rom --frames 290 --trace sim.log
+    python3 tools/cmp_z80test.py cases.txt omsx.log sim.log
+
+It found four T80 bugs, now fixed in `rtl/cpu`: `INC/DEC DE` with a DD/FD
+prefix changed BC, `RET`/`JP nn` did not set MEMPTR (seen in the X/Y flags
+of `BIT n,(HL)`), SCF/CCF X/Y flags are `(F | A)` on an NMOS Z80, and ED 77
+and ED 7E were swapped (NOP / IM 2). All values now match. The 9 undocumented
+`ED xx` NOPs take 10 T-states in the core (two M1 cycles, as on a Z80) and 5
+in openMSX, which counts only one.
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
    (drawn by the command engine), then the TEXT1 prompt.
-2. **Z80 accuracy.** Run `zexall` and Patrik Rak's `z80test` (MEMPTR, Q flag,
-   interrupt timing). Fix T80 or switch to a die-derived core.
+2. **Z80 accuracy.** Instruction results and timing match openMSX (see
+   above). Still open: interrupt acceptance timing, and MEMPTR after
+   instructions that the test does not put before `BIT n,(HL)`.
 3. **V9938.** Done except the items above; next is comparing whole frames
    with openMSX screenshots of test programs.
 4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
