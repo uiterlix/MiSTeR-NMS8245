@@ -18,7 +18,7 @@
 //  pulses when the access is done (dout valid for a read). A request that
 //  arrives while busy is remembered and served next. Port B (ready_b) is served when port A has nothing pending; its user must only
 //  request when no port A request can follow within 10 clocks. Auto refresh every
-//  7.4 us (8192 rows per 64 ms needs 7.8 us).
+//  7.5 us (8192 rows per 64 ms needs 7.8 us).
 //
 //  Byte masks: some MiSTer SDRAM modules tie DQML/DQMH to address lines
 //  A11/A12 instead of their own pins, so the masks are driven on both, as
@@ -79,7 +79,7 @@ localparam [2:0] CMD_LOADMODE  = 3'b000;
 // burst length 1, sequential, CAS latency 2, single writes
 localparam [12:0] MODE = 13'b000_1_00_010_0_000;
 
-localparam int REFRESH_CLKS = 160;   // 7.4 us
+localparam int REFRESH_CLKS = 160;   // 7.50 us at 21.328125 MHz
 
 reg [2:0] cmd;
 always @* {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} = cmd;

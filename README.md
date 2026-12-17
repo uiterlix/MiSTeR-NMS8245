@@ -11,7 +11,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 |---|---|---|
 | Z80 @ 3.55 MHz + M1 wait (Zilog Z0840004PSC) | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
 | S-3527 MSX-ENGINE: M1 wait, I/O decoding, slot selects, PPI, printer interface | `rtl/s3527.sv` | done |
-| M60003A gate array: memory mapper, ROM control, RTC control, FDC select | `rtl/m60003a.sv` | done (the disk registers are still in `rtl/fdc`) |
+| M60003A gate array: memory mapper, ROM control, RTC control, floppy drive control (FDC select, side/drive/motor latches, DRQ/INTRQ status) | `rtl/m60003a.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/psg.sv` | done, after openMSX: the same output as openMSX step for step (see below); port directions ignored, like the S-3527 |
 | 64 KB system ROM (BIOS, sub ROM, disk ROM) | SDRAM at 6.5 MB | done |
 | 128 KB RAM (mapper in the gate array) | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern (`rtl/ram_init.mif`) |
@@ -104,7 +104,8 @@ rtl/s3527.sv          S-3527 MSX-ENGINE: M1 wait, I/O decoding, slot selects (wi
                       the slot 3 expansion), PPI, PSG with the joystick port
                       switch, printer interface
 rtl/m60003a.sv        M60003A gate array: memory mapper, ROM control, RTC address
-                      latch and select, FDC select
+                      latch and select, floppy drive control (FDC select,
+                      side/drive/motor latches 7FFC/7FFD, DRQ/INTRQ at 7FFF)
 rtl/vdp/v9938.sv      video chip: timing, display, CPU access, status, CPUCLK
                       (the Z80 clock, XTAL / 6)
 rtl/vdp/vram.sv       the 128 KB VRAM (four 64K x 4 DRAMs on the board)
@@ -113,9 +114,9 @@ rtl/vdp/vdp_spr.sv    sprites
 rtl/vdp/vdp_slots.svh VRAM access slot tables (generated, tools/gen_vdp_slots.py)
 rtl/keyboard.sv       PS/2 to MSX keyboard matrix
 rtl/rp5c01.sv         real time clock (address pins A0-A3, 4-bit data)
-rtl/fdc/philips_fdc.sv WD2793, Philips register glue, drive mechanics (one module:
-                      the controller reads the track by position, as in openMSX,
-                      not through drive pins)
+rtl/fdc/philips_fdc.sv WD2793 and drive mechanics (one module: the controller
+                      reads the track by position, as in openMSX, not through
+                      drive pins); gets SIDE-SL, DS0, MOTOR-ON from the gate array
 rtl/fdc/fdd_image.sv  track buffer, .dsk image on the SD card
 rtl/sound/psg.sv      PSG (after openMSX AY8910.cc)
 rtl/cpu/              T80 Z80 core

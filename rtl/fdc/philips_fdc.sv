@@ -1,16 +1,14 @@
 //============================================================================
-//  Philips WD2793 disk interface of the NMS 8245, with one 3.5" DS drive
+//  WD2793 disk controller of the NMS 8245, with one 3.5" DS drive
 //
-//  Register map (offset within 3FF8-3FFF of pages 1 and 2, slot 3-3):
+//  Registers (7FF8-7FFB, FDC-CS from the gate array):
 //    0  read: status        write: command
 //    1  track
 //    2  sector
 //    3  data
-//    4  side select (bit 0); reads back the whole byte
-//    5  drive (bits 1:0, 00/10 = A, 01 = B (absent), 11 = none), motor (bit 7);
-//       reads back the byte with bit 2 = 0 once after a disk change
-//    6  -
-//    7  read: bit 6 = /INTRQ, bit 7 = /DRQ (not connected to the Z80 /INT)
+//  The side, drive select and motor latches at 7FFC/7FFD and the DRQ/INTRQ
+//  status at 7FFF are in the M60003A gate array (m60003a.sv); this module
+//  gets their output lines SIDE-SL, DS0 and MOTOR-ON, as the drive does.
 //
 //  The WD2793 follows openMSX WD2793.cc, the drive RealDrive.cc, as closely
 //  as possible: same state machine, same timing. Time is counted in
@@ -34,13 +32,22 @@ module philips_fdc #(parameter int CLK_HZ = 21328125)   // master clock (NMS 824
 	input             clk,            // master clock, CLK_HZ
 	input             reset,
 
-	input             sel,
-	input       [2:0] a,
+	input             sel,            // FDC-CS
+	input       [1:0] a,
 	input             rd,             // level
 	input             wr,             // one-clock strobe
 	input       [7:0] din,
 	output reg  [7:0] dout,
+	output            drq_o,          // DRQ
+	output            intrq_o,        // INTRQ
 	output            led,
+
+	// drive lines from the gate array
+	input             side_sl,
+	input             ds0,
+	input             motor_on,
+	output            dskchg,         // disk changed flag (see m60003a.sv)
+	input             dskchg_rd,
 
 	input             img_mounted,
 	input             img_readonly,
@@ -117,14 +124,14 @@ end
 //----------------------------------------------------------------------------
 // Drive A and the Philips glue
 //----------------------------------------------------------------------------
-reg  [7:0] side_reg, drv_reg;
-reg        side_a;            // side seen by drive A (follows side_reg while selected)
+reg        side_a;            // side seen by drive A (follows SIDE-SL while selected)
+reg        side_l, ds0_l, motor_l;    // the lines one clock ago
 reg  [6:0] head;
 reg        changed;
 wire       inserted, readonly, mounted, trk_valid;
 
-wire sel_a    = ~drv_reg[0];
-assign motor_a = sel_a & drv_reg[7];
+wire sel_a    = ds0;
+assign motor_a = sel_a & motor_on;
 assign led     = motor_a;
 
 wire ready    = sel_a & inserted;
@@ -225,6 +232,10 @@ wire drq = drq_on & le(drq_at, now);
 wire irq = imm_irq | (irq_mode == 2'd1) | ((irq_mode == 2'd2) & le(irq_at, now));
 wire hld = hld_on & le(hld_at, now) & ~le(hld_at + HLD_IDLE, now);
 
+assign drq_o   = drq;
+assign intrq_o = irq;
+assign dskchg  = changed;
+
 wire is_type1  = ~cmd[7];
 wire is_type4  = (cmd[7:4] == 4'hD);
 wire is_rdsec  = (cmd[7:5] == 3'b100);
@@ -249,14 +260,10 @@ end
 
 always @* begin
 	case(a)
-		3'd0: dout = st_peek;
-		3'd1: dout = trk;
-		3'd2: dout = sec;
-		3'd3: dout = dreg;
-		3'd4: dout = side_reg;
-		3'd5: dout = {drv_reg[7:3], ~(sel_a & changed), drv_reg[1:0]};
-		3'd7: dout = {~drq, ~irq, 6'h3F};
-		default: dout = 8'hFF;
+		2'd0: dout = st_peek;
+		2'd1: dout = trk;
+		2'd2: dout = sec;
+		2'd3: dout = dreg;
 	endcase
 end
 
@@ -290,7 +297,7 @@ reg [17:0] cmd_ang, eos_ang, idx_ang;
 // CPU access edges
 reg  rd_q;
 wire rd_s = sel & rd & ~rd_q;
-reg  chg_clr;                               // 3FFD read: clear the flag when the read ends
+reg  chg_clr;                               // 7FFD read: clear the flag when the read ends
 reg  fetch_pend;                            // data byte read: dreg <= rq when f_qv
 reg  rd_trk_end;
 
@@ -738,6 +745,9 @@ endfunction
 
 always @(posedge clk) begin
 	rd_q       <= sel & rd;
+	side_l     <= side_sl;
+	ds0_l      <= ds0;
+	motor_l    <= motor_on;
 	img_inval  <= 0;
 	img_reload <= 0;
 	img_flush  <= 0;
@@ -766,7 +776,7 @@ always @(posedge clk) begin
 		cmd_pend <= 1; cmd_val <= 8'h03; cmd_t <= 0; cmd_ang <= angle;   // reset executes Restore
 		eos_pend <= 0; idx_pend <= 0; fetch_pend <= 0; rd_trk_end <= 0; chg_clr <= 0;
 		n_crc_left = 0;
-		side_reg <= 0; drv_reg <= 0; side_a <= 0;
+		side_a <= 0;
 	end
 	else begin
 		//------------------------------------------------------------------
@@ -774,45 +784,43 @@ always @(posedge clk) begin
 		//------------------------------------------------------------------
 		if(sel & wr) begin
 			case(a)
-				3'd0: begin
+				2'd0: begin
 					// setCommandReg aborts whatever is going on
 					cmd_pend <= 1; cmd_val <= din; cmd_t <= now; cmd_ang <= angle;
 					eos_pend <= 0; idx_pend <= 0;
 					n_e_state = E_IDLE; e_rd <= 0; ph <= 0;
 					n_crc_left = 0;
 				end
-				3'd1: n_trk = din;
-				3'd2: n_sec = din;
-				3'd3: begin
+				2'd1: n_trk = din;
+				2'd2: n_sec = din;
+				2'd3: begin
 					n_dreg = din;
 					if(drq && (is_wrsec || is_wrtrk)) begin
 						n_written = 1;
 						n_drq_on  = 0;
 					end
 				end
-				3'd4: begin
-					side_reg <= din;
-					if(sel_a) begin side_a <= din[0]; n_inval = 1; end
-				end
-				3'd5: begin
-					drv_reg <= din;
-					if(~din[0] & drv_reg[0]) begin side_a <= side_reg[0]; n_inval = 1; end   // A selected again
-					idx_pend <= 1; idx_t <= now; idx_ang <= angle;                       // setMotor -> indexChanged
-				end
-				default: ;
 			endcase
 		end
+
+		//------------------------------------------------------------------
+		// Drive lines from the gate array
+		//------------------------------------------------------------------
+		// the drive follows SIDE-SL while it is selected
+		if(ds0 && (!ds0_l || side_sl != side_l)) begin side_a <= side_sl; n_inval = 1; end
+		// the index signal changes with the motor (openMSX setMotor -> indexChanged)
+		if(ds0 != ds0_l || motor_on != motor_l) begin idx_pend <= 1; idx_t <= now; idx_ang <= angle; end
 
 		//------------------------------------------------------------------
 		// CPU register reads
 		//------------------------------------------------------------------
 		if(rd_s) begin
 			case(a)
-				3'd0: begin
+				2'd0: begin
 					n_status = st_peek;
 					if(n_irq_mode == 2'd1 || (n_irq_mode == 2'd2 && le(n_irq_at, now))) n_irq_mode = 2'd0;
 				end
-				3'd3:
+				2'd3:
 					if((is_rdsec || is_rdaddr || is_rdtrk) && drq) begin
 						// the byte under the head now; if the CPU is more than a byte late the
 						// bytes in between are lost (and still go through the CRC)
@@ -838,8 +846,6 @@ always @(posedge clk) begin
 							end
 						end
 					end
-				3'd5: if(sel_a) chg_clr <= 1;
-				default: ;
 			endcase
 		end
 		if(f_qv & fetch_pend) begin
@@ -861,7 +867,7 @@ always @(posedge clk) begin
 					n_crc_left = n_crc_left - 1'd1;
 				end
 			end
-			else if(cmd_pend && !(sel & wr & (a == 3'd0))) begin
+			else if(cmd_pend && !(sel & wr & (a == 2'd0))) begin
 				cmd_pend <= 0;
 				t_act <= cmd_t; a_act <= cmd_ang;
 				set_command(cmd_val, cmd_t, cmd_ang);
@@ -1061,7 +1067,8 @@ always @(posedge clk) begin
 		default: n_e_state = E_IDLE;
 		endcase
 
-		if(chg_clr && !(sel & rd)) begin chg_clr <= 0; changed <= 0; end
+		if(dskchg_rd) chg_clr <= 1;
+		if(chg_clr && !dskchg_rd) begin chg_clr <= 0; changed <= 0; end
 
 		// head unload after 3 s idle
 		if(n_hld_on && le(n_hld_at + HLD_IDLE, now)) n_hld_on = 0;
@@ -1077,7 +1084,7 @@ always @(posedge clk) begin
 	clk_cnt <= clk_cnt + 1'd1;
 	if(!reset && sel && wr) $display("FDCW %.6f %0d %02X", $itor(clk_cnt) / $itor(CLK_HZ), a, din);
 	if(!reset) begin
-		if(cmd_pend && e_state == E_IDLE && !ph && !(sel & wr & (a == 3'd0)))
+		if(cmd_pend && e_state == E_IDLE && !ph && !(sel & wr & (a == 2'd0)))
 			$display("FDC %0d us: command %02X  trk %0d sec %0d data %0d head %0d", cmd_t, cmd_val, trk, sec, dreg, head);
 		if(e_state == E_IDLE && !ph && !cmd_pend && ev != EV_NONE && le(ev_at, now))
 			$display("FDC %0d us: event %0d  trk %0d head %0d status %02X", ev_at, ev, trk, head, status);

@@ -255,14 +255,16 @@ assign port2_n = (mouse_port == 2'd2) ? mouse_n : joy2_n;
 
 //----------------------------------------------------------------------------
 // M60003A gate array: memory mapper, ROM control, RTC control, floppy drive
-// control (the FDC chip select; the disk registers are still in rtl/fdc)
+// control (FDC chip select, side/drive/motor latches, DRQ/INTRQ status)
 //----------------------------------------------------------------------------
 wire [2:0]  seg;
 wire        sel_sysrom;
 wire [15:0] rom_a;
 wire [3:0]  rtc_a;
 wire        sel_rtc, rtc_wr;
-wire        sel_fdcreg;
+wire        sel_fdc;
+wire        fdc_side, fdc_ds0, fdc_ds1, fdc_motor;
+wire        fdc_drq, fdc_intrq, fdc_dskchg, fdc_dskchg_rd;
 wire [7:0]  ga_q;
 wire        ga_oe;
 
@@ -278,6 +280,8 @@ m60003a gate_array
 	.rd_n(cpu_rd_n),
 	.wr_n(cpu_wr_n),
 	.m1_n(cpu_m1_n),
+	.mreq_n(cpu_mreq_n),
+	.rfsh_n(cpu_rfsh_n),
 	.romcs(romcs),
 	.slt30(slt30),
 	.slt33(slt33),
@@ -287,7 +291,15 @@ m60003a gate_array
 	.rtc_a(rtc_a),
 	.rtc_cs(sel_rtc),
 	.rtc_wr(rtc_wr),
-	.fdc_sel(sel_fdcreg)
+	.fdc_cs(sel_fdc),
+	.side_sl(fdc_side),
+	.ds0(fdc_ds0),
+	.ds1(fdc_ds1),
+	.motor_on(fdc_motor),
+	.drq(fdc_drq),
+	.intrq(fdc_intrq),
+	.dskchg(fdc_dskchg),
+	.dskchg_rd(fdc_dskchg_rd)
 );
 
 //----------------------------------------------------------------------------
@@ -322,13 +334,20 @@ philips_fdc #(.CLK_HZ(CLK_HZ)) fdc
 (
 	.clk(clk),
 	.reset(reset),
-	.sel(sel_fdcreg),
-	.a(cpu_a[2:0]),
+	.sel(sel_fdc),
+	.a(cpu_a[1:0]),
 	.rd(mem_rd),
 	.wr(mem_wr_s),
 	.din(cpu_dout),
 	.dout(fdc_q),
+	.drq_o(fdc_drq),
+	.intrq_o(fdc_intrq),
 	.led(fdd_led),
+	.side_sl(fdc_side),
+	.ds0(fdc_ds0),
+	.motor_on(fdc_motor),
+	.dskchg(fdc_dskchg),
+	.dskchg_rd(fdc_dskchg_rd),
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
 	.img_size(img_size),
@@ -628,7 +647,8 @@ always @(posedge clk) begin
 	cpu_din <= 8'hFF;
 	if(mem_rd) begin
 		if(eng_oe)          cpu_din <= eng_q;   // FFFF in slot 3
-		else if(sel_fdcreg) cpu_din <= fdc_q;
+		else if(sel_fdc)    cpu_din <= fdc_q;   // WD2793
+		else if(ga_oe)      cpu_din <= ga_q;    // disk latches, DRQ/INTRQ
 		else if(sel_sysrom) cpu_din <= cart_q;
 		else if(sel_ram)    cpu_din <= ram_rd;
 		else if(sel_cart1 & c1_scc_rd) cpu_din <= c1_scc_q;

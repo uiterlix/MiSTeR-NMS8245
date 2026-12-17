@@ -14,9 +14,16 @@
 //    - RTC control: the register address of the RP5C01 (U13), written to
 //      port B4 and driven on its address pins A0-A3, and its chip select
 //      for port B5
-//    - floppy drive control: the chip select of the WD2793 (U8) and the
-//      Philips disk registers at 7FF8-7FFF of slot 3-3, pages 1 and 2
-//      (the registers themselves are still modelled in rtl/fdc)
+//    - floppy drive control, at 7FF8-7FFF of slot 3-3 in pages 1 and 2
+//      (mirrored at BFF8-BFFF):
+//        7FF8-7FFB  FDC-CS: the WD2793 (U8) registers
+//        7FFC       side select latch (bit 0 drives SIDE-SL); reads back
+//                   the whole byte
+//        7FFD       drive latch: bits 1:0 drive select (00/10 = DS0,
+//                   01 = DS1, 11 = none), bit 7 MOTOR-ON; reads back the
+//                   byte with bit 2 = disk changed (active low)
+//        7FFF       read: bit 7 = /DRQ, bit 6 = /INTRQ of the WD2793
+//      (latch layout and read-back as openMSX PhilipsFDC.cc)
 //
 //  Pins from the main board schematic (service manual page 17): A0-A15,
 //  D0-D7, MREQ, IORQ, RD, WR, M1, RFSH, RESET, CS1, ROMCS and two slot 3
@@ -52,6 +59,8 @@ module m60003a
 	input         rd_n,
 	input         wr_n,
 	input         m1_n,
+	input         mreq_n,
+	input         rfsh_n,
 
 	// slot selects from the S-3527
 	input         romcs,          // slot 0, pages 0 and 1
@@ -71,7 +80,15 @@ module m60003a
 	output        rtc_wr,         // one-clock write strobe for port B5
 
 	// floppy drive control
-	output        fdc_sel         // 7FF8-7FFF in slot 3-3, pages 1 and 2
+	output        fdc_cs,         // FDC-CS: WD2793 registers 7FF8-7FFB
+	output        side_sl,        // SIDE-SL
+	output        ds0,            // DS0 (drive A, active high here)
+	output        ds1,            // DS1 (drive B, not fitted)
+	output        motor_on,       // MOTOR-ON
+	input         drq,            // from the WD2793
+	input         intrq,          // from the WD2793
+	input         dskchg,         // disk changed (see rtl/fdc; not a drive line)
+	output        dskchg_rd       // 7FFD read with drive A selected (clears it)
 );
 
 //----------------------------------------------------------------------------
@@ -131,12 +148,43 @@ assign rtc_wr = io_wr_s & sel_rtc_d;
 //----------------------------------------------------------------------------
 // Floppy drive control
 //----------------------------------------------------------------------------
-assign fdc_sel = slt33 && (page == 2'd1 || page == 2'd2) && (a[13:3] == 11'h7FF);
+wire mem_rd = ~mreq_n & ~rd_n & rfsh_n;
+wire mem_wr = ~mreq_n & ~wr_n;
+
+reg mem_wr_d;
+always @(posedge clk) mem_wr_d <= mem_wr;
+wire mem_wr_s = mem_wr & ~mem_wr_d;   // first clock of a memory write
+
+wire fdc_area = slt33 && (page == 2'd1 || page == 2'd2) && (a[13:3] == 11'h7FF);
+assign fdc_cs = fdc_area & ~a[2];
+
+reg [7:0] side_reg, drv_reg;
+always @(posedge clk) begin
+	if(reset) begin
+		side_reg <= 0;
+		drv_reg  <= 0;
+	end
+	else if(mem_wr_s & fdc_area) begin
+		if(a[2:0] == 3'd4) side_reg <= din;
+		if(a[2:0] == 3'd5) drv_reg  <= din;
+	end
+end
+
+assign side_sl   = side_reg[0];
+assign ds0       = ~drv_reg[0];
+assign ds1       = drv_reg[1:0] == 2'b01;
+assign motor_on  = drv_reg[7];
+assign dskchg_rd = mem_rd & fdc_area & (a[2:0] == 3'd5) & ds0;
 
 //----------------------------------------------------------------------------
-// Read data: the mapper registers
+// Read data: the mapper registers and the disk latches
 //----------------------------------------------------------------------------
-assign oe   = io_rd & sel_mapper;
-assign dout = {5'b11111, mapper[port[1:0]]};
+wire ga_mem = mem_rd & fdc_area & a[2];
+
+assign oe   = (io_rd & sel_mapper) | ga_mem;
+assign dout = ga_mem ? (a[1:0] == 2'd0 ? side_reg :
+                        a[1:0] == 2'd1 ? {drv_reg[7:3], ~(ds0 & dskchg), drv_reg[1:0]} :
+                        a[1:0] == 2'd3 ? {~drq, ~intrq, 6'h3F} : 8'hFF) :
+                       {5'b11111, mapper[port[1:0]]};
 
 endmodule
