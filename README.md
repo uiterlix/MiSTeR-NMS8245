@@ -364,5 +364,5 @@ in openMSX, which counts only one.
 
 ## License
 
-GPL-2.0-or-later, like the MiSTer framework and the reused T80 and YM2149
-sources (see their file headers).
+GPL-2.0-or-later, like the MiSTer framework and the reused T80 sources (see
+their file headers).

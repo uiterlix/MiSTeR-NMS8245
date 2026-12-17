@@ -14,8 +14,6 @@
 //  - volume: 1.5 dB per level; a fixed volume v uses envelope level 2v+1
 //  - registers read back all 8 bits (YM2149); R7 is stored with port A as
 //    input and port B as output (the S-3527 ignores the direction bits)
-//
-//  Copyright (c) 2026, this project's authors. GPL-3.0-or-later.
 //============================================================================
 
 module psg
