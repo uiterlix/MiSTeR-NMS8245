@@ -146,6 +146,7 @@ int main(int argc, char** argv) {
     std::string disk_path, disk_out, cart_path[2], cas_path;
     int cart_type[2] = {0, 0};
     int frames = 300, every = 25;
+    long settle = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
@@ -171,6 +172,7 @@ int main(int argc, char** argv) {
         else if (a == "--cart1-type") cart_type[0] = atoi(next().c_str());
         else if (a == "--cas") cas_path = next();
         else if (a == "--cart2-type") cart_type[1] = atoi(next().c_str());
+        else if (a == "--settle") settle = atol(next().c_str());   // extra clocks in reset after the ROM load
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
 
@@ -200,11 +202,17 @@ int main(int argc, char** argv) {
         if (!sd.load(disk_path)) { perror(disk_path.c_str()); return 2; }
         sd.mount();
     }
+    // the system ROM goes to SDRAM like an hps_io download: one byte, then wait
+    top->rom_dl = 1;
     for (uint32_t i = 0; i < 65536; i++) {
         top->rom_wr = 1; top->rom_addr = i; top->rom_data = rom[i];
         tick();
+        top->rom_wr = 0;
+        tick();
+        while (top->cart_dl_wait) tick();
     }
-    top->rom_wr = 0;
+    top->rom_dl = 0;
+    for (long i = 0; i < settle; i++) tick();
     for (int s = 0; s < 2; s++) {
         if (!cart_path[s].empty() && !load_cart(s + 1, cart_path[s], cart_type[s])) return 2;
         if (cart_path[s].empty()) {                     // a type without an image (7: Sound Cartridge)

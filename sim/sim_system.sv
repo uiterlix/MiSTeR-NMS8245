@@ -15,6 +15,7 @@ module sim_system #(parameter int CLK_HZ = 21328125)
 	input         clk,            // master clock (CLK_HZ)
 	input         reset,
 
+	input         rom_dl,
 	input         rom_wr,
 	input  [15:0] rom_addr,
 	input   [7:0] rom_data,
@@ -189,6 +190,7 @@ nms8245_core #(.CLK_HZ(CLK_HZ)) core
 	.cpu_wait_n(cpu_wait_n),
 	.cpu_int_n(cpu_int_n),
 
+	.rom_dl(rom_dl),
 	.rom_wr(rom_wr),
 	.rom_addr(rom_addr),
 	.rom_data(rom_data),

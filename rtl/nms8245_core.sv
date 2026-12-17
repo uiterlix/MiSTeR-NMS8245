@@ -53,7 +53,9 @@ module nms8245_core #(
 	output        cpu_wait_n,
 	output        cpu_int_n,
 
-	// System ROM download (64 KB image: BIOS / sub ROM / disk ROM)
+	// System ROM download (64 KB image: BIOS / sub ROM / disk ROM), into
+	// SDRAM; cart_dl_wait holds the download while a write is busy
+	input         rom_dl,         // download in progress (machine in reset)
 	input         rom_wr,
 	input  [15:0] rom_addr,
 	input   [7:0] rom_data,
@@ -271,18 +273,13 @@ wire sel_fdcrom = (prim == 2'd3) && (sec == 2'd3) && (page == 2'd1);
 wire sel_fdcreg = (prim == 2'd3) && (sec == 2'd3) && (page == 2'd1 || page == 2'd2) && (cpu_a[13:3] == 11'h7FF);
 
 //----------------------------------------------------------------------------
-// System ROM (64 KB) and main RAM (128 KB) in block RAM
+// System ROM (64 KB) in SDRAM at 6.5 MB, read like a cartridge ROM (see
+// SDRAM below); main RAM (128 KB) in block RAM
 //----------------------------------------------------------------------------
-reg [7:0] rom[65536];
-reg [7:0] rom_q;
-wire [15:0] rom_a = rom_wr     ? rom_addr :
-                    sel_sub    ? {2'b10, cpu_a[13:0]} :
+wire        sel_sysrom = sel_bios | sel_sub | sel_fdcrom;
+wire [15:0] rom_a = sel_sub    ? {2'b10, cpu_a[13:0]} :
                     sel_fdcrom ? {2'b11, cpu_a[13:0]} :
                                  {1'b0,  cpu_a[14:0]};
-always @(posedge clk) begin
-	if(rom_wr) rom[rom_a] <= rom_data;
-	rom_q <= rom[rom_a];
-end
 
 // Power-on RAM pattern as measured on a real 8245 (openMSX initialContent):
 // (00 FF) x 128 followed by (FF 00) x 128, repeating every 512 bytes. The
@@ -472,8 +469,9 @@ cas_player #(.CLK_HZ(CLK_HZ)) cas
 //----------------------------------------------------------------------------
 // SDRAM
 //
-// Port A: cartridge image download (machine in reset), or a CPU read of a
-// cartridge ROM or a CPU access to the Sound Cartridge RAM (started at the
+// Port A: system ROM or cartridge image download (machine in reset), or a
+// CPU read of the system ROM or a cartridge ROM, or a CPU access to
+// cartridge RAM (started at the
 // beginning of the access; done within 9 clocks, the CPU takes the data at
 // least 12 clocks after MREQ).
 // Port B: cassette image download and playback (the CPU keeps running).
@@ -482,10 +480,12 @@ cas_player #(.CLK_HZ(CLK_HZ)) cas
 // after a cartridge read was served.
 //----------------------------------------------------------------------------
 wire       cart_rd = mem_rd_s & ((sel_cart1 & c1_rom_rd) | (sel_cart2 & c2_rom_rd));
+wire       sysrom_rd = mem_rd_s & sel_sysrom;
+wire       a_rd    = cart_rd | sysrom_rd;                 // a CPU read on port A
 wire       cart_wr = mem_wr_s & ((sel_cart1 & c1_ram_wr) | (sel_cart2 & c2_ram_wr));
 reg  [7:0] cart_q;
 
-wire       b_safe = reset | (mem_rd_s & ~cart_rd) | (mem_wr_s & ~cart_wr) | sdr_ready;
+wire       b_safe = reset | (mem_rd_s & ~a_rd) | (mem_wr_s & ~cart_wr) | sdr_ready;
 reg        b_pend = 0, b_busy = 0, b_wr;
 reg [20:0] b_addr;
 reg  [7:0] b_din;
@@ -546,12 +546,14 @@ sdram sdram
 (
 	.clk(clk),
 	.init(sdram_init),
-	.addr((cart_dl & ~cas_dl) ? {3'b000, cart_dl_slot[0], cart_dl_addr} :
+	.addr(rom_dl     ? {9'b0_0110_1000, rom_addr} :      // system ROM at 6.5 MB
+	      (cart_dl & ~cas_dl) ? {3'b000, cart_dl_slot[0], cart_dl_addr} :
+	      sel_sysrom ? {9'b0_0110_1000, rom_a} :
 	      c_sram ? {4'b0011, sel_cart2, 5'd0, sel_cart2 ? c2_off[14:0] : c1_off[14:0]} :
 	               {3'b000, sel_cart2, sel_cart2 ? c2_off : c1_off}),
-	.rd(~(cart_dl & ~cas_dl) & cart_rd),
-	.wr((cart_dl & ~cas_dl) ? cart_dl_wr : cart_wr),
-	.din((cart_dl & ~cas_dl) ? cart_dl_data : cpu_dout),
+	.rd(~rom_dl & ~(cart_dl & ~cas_dl) & a_rd),
+	.wr(rom_dl ? rom_wr : (cart_dl & ~cas_dl) ? cart_dl_wr : cart_wr),
+	.din(rom_dl ? rom_data : (cart_dl & ~cas_dl) ? cart_dl_data : cpu_dout),
 	.dout(sdr_q),
 	.ready(sdr_ready),
 	.busy(sdr_busy),
@@ -574,10 +576,10 @@ sdram sdram
 	.SDRAM_CKE(SDRAM_CKE)
 );
 
-assign cart_dl_wait = cas_dl ? (b_pend | b_busy) : (cart_dl & sdr_busy);
+assign cart_dl_wait = cas_dl ? (b_pend | b_busy) : ((cart_dl | rom_dl) & sdr_busy);
 
 always @(posedge clk) begin
-	if(cart_rd) cart_q <= 8'hFF;
+	if(a_rd) cart_q <= 8'hFF;
 	if(sdr_ready) cart_q <= sdr_q;
 end
 
@@ -589,7 +591,7 @@ always @(posedge clk) begin
 	if(mem_rd) begin
 		if(eng_oe)          cpu_din <= eng_q;   // FFFF in slot 3
 		else if(sel_fdcreg) cpu_din <= fdc_q;
-		else if(sel_bios | sel_sub | sel_fdcrom) cpu_din <= rom_q;
+		else if(sel_sysrom) cpu_din <= cart_q;
 		else if(sel_ram)    cpu_din <= ram_rd;
 		else if(sel_cart1 & c1_scc_rd) cpu_din <= c1_scc_q;
 		else if(sel_cart2 & c2_scc_rd) cpu_din <= c2_scc_q;

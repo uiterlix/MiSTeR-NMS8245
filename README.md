@@ -12,7 +12,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | Z80 @ 3.55 MHz + M1 wait (Zilog Z0840004PSC) | T80 (`rtl/cpu`) | works; every instruction gives the same registers, flags and T-states as openMSX (see below), after fixes to T80 |
 | S-3527 MSX-ENGINE: M1 wait, I/O decoding, PPI, slot 3 expansion, mapper registers | `rtl/s3527.sv` | done |
 | S-3527 PSG (YM2149) | `rtl/sound/psg.sv` | done, after openMSX: the same output as openMSX step for step (see below); port directions ignored, like the S-3527 |
-| 64 KB system ROM (BIOS, sub ROM, disk ROM) | block RAM | done |
+| 64 KB system ROM (BIOS, sub ROM, disk ROM) | SDRAM at 6.5 MB | done |
 | 128 KB RAM, memory mapper | block RAM, read-back of unused bits = 1 | done, incl. measured power-on pattern (`rtl/ram_init.mif`) |
 | V9938, 128 KB VRAM | `rtl/vdp/` | display modes, timing, access slots, command engine, sprites (see below) |
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
@@ -36,8 +36,12 @@ Slot 3-3   disk ROM            4000-7FFF  system ROM C000-FFFF
 I/O        90-97 printer, 98-9F VDP, A0-A7 PSG, A8-AF PPI, B4/B5 RTC, FC-FF mapper
 ```
 
-All memory (64 KB ROM, 128 KB RAM, 128 KB VRAM) lives in FPGA block RAM, so
-there is no SDRAM latency to hide and every access has exact timing.
+The 128 KB RAM and 128 KB VRAM live in FPGA block RAM. The 64 KB system ROM
+and cartridge images are in SDRAM: a read starts with MREQ and its data is
+ready at most 9 clocks later, before the Z80 samples it (12 clocks after
+MREQ at the earliest), so no wait state is added and timing stays exact.
+Keeping the ROM out of block RAM leaves room for the MiSTer video scaler
+(the block RAM was 98% used).
 
 ## System ROM
 
@@ -321,7 +325,7 @@ and the file is created on the first save. The SRAM is saved with
 *Save SRAM*, or whenever the OSD opens (*Autosave SRAM*, on by default), but
 only if the game wrote to it. *Reload SRAM* loads the file again. MiSTer
 mounts one save file at a time: it belongs to the cartridge loaded last.
-The SRAM is in SDRAM at 6 MB (slot 1) and 7 MB (slot 2). Drive A is MiSTer
+The SRAM is in SDRAM at 6 MB (slot 1) and 7 MB (slot 2), the system ROM at 6.5 MB. Drive A is MiSTer
 block device 1, because Main always uses device 0 for save files. The Konami SCC cartridge has its sound chip (`rtl/cart/scc.sv`,
 after openMSX `SCC.cc`).
 

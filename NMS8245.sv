@@ -390,6 +390,7 @@ nms8245_core core
 	.cpu_wait_n(cpu_wait_n),
 	.cpu_int_n(cpu_int_n),
 
+	.rom_dl(rom_download),
 	.rom_wr(rom_wr),
 	.rom_addr(ioctl_addr[15:0]),
 	.rom_data(ioctl_dout),

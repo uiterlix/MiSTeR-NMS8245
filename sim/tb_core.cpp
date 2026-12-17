@@ -94,7 +94,7 @@ static uint8_t cycle_read(bool io, uint16_t a) {
     top->cpu_a = a;
     if (io) top->cpu_iorq_n = 0; else top->cpu_mreq_n = 0;
     top->cpu_rd_n = 0;
-    ticks(8);
+    ticks(io ? 8 : 12);               // a Z80 memory read samples at least 12 clocks after MREQ
     uint8_t d = top->cpu_din;
     bus_idle();
     ticks(io ? 70 : 4);
@@ -675,11 +675,15 @@ int main(int argc, char** argv) {
 
     // Load a recognisable 64 KB system ROM image while in reset
     top->reset = 1;
+    top->rom_dl = 1;                  // into SDRAM, with the download handshake
     for (uint32_t i = 0; i < 0x10000; i++) {
         top->rom_wr = 1; top->rom_addr = i; top->rom_data = rom_byte(i);
         tick();
+        top->rom_wr = 0;
+        tick();
+        while (top->cart_dl_wait) tick();
     }
-    top->rom_wr = 0;
+    top->rom_dl = 0;
     ticks(10);
     top->reset = 0;
     ticks(10);
