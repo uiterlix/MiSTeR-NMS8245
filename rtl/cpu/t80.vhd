@@ -173,6 +173,7 @@ architecture rtl of T80 is
     signal MCycle           : std_logic_vector(2 downto 0);
     signal IntE_FF1         : std_logic;
     signal IntE_FF2         : std_logic;
+    signal LdAIR            : std_logic;  -- the last instruction was LD A,I or LD A,R
     signal Halt_FF          : std_logic;
     signal BusReq_s         : std_logic;
     signal BusAck           : std_logic;
@@ -395,6 +396,7 @@ begin
 
             ACC <= (others => '1');
             F <= (others => '1');
+            LdAIR <= '0';
             Ap <= (others => '1');
             Fp <= (others => '1');
             I <= (others => '0');
@@ -735,6 +737,18 @@ begin
                         R <= unsigned(ACC);
                     end case;
                 end if;
+            end if;
+
+            -- NMOS Z80: when an interrupt is accepted right after LD A,I or
+            -- LD A,R, P/V reads 0 instead of IFF2 (openMSX CPUCore: prevWasLDAI;
+            -- maskable interrupts only)
+            if TState = 3 and Special_LD(2 downto 1) = "10" then
+                LdAIR <= '1';
+            elsif MCycle = "001" and TState = 2 then
+                if IntCycle = '1' and LdAIR = '1' and Mode = 0 then
+                    F(Flag_P) <= '0';
+                end if;
+                LdAIR <= '0';
             end if;
 
             if (I_DJNZ = '0' and Save_ALU_r = '1') or ALU_Op_r = "1001" then

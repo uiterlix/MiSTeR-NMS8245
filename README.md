@@ -335,12 +335,32 @@ and ED 7E were swapped (NOP / IM 2). All values now match. The 9 undocumented
 `ED xx` NOPs take 10 T-states in the core (two M1 cycles, as on a Z80) and 5
 in openMSX, which counts only one.
 
+### Interrupt test
+
+`tools/mkinttest.py` writes a cartridge that locks the CPU to the raster,
+enables a VDP line interrupt (IM 2) and jumps, a fixed time later plus a
+phase of 0-23 T-states, into a long run of one kind of instruction: NOP,
+INC HL, EX (SP),HL, LD A,I, LDIR, EI (a chain), DJNZ, OUT (n),A, HALT. The
+interrupt therefore lands on every T-state of each instruction; the handler
+logs the return address, F, B and C (216 cases):
+
+    python3 tools/mkinttest.py inttest.rom
+    IOLOG=omsx.log IOLOG_SECONDS=16 openmsx -machine Philips_NMS_8245 -cart inttest.rom -script tools/openmsx_iolog.tcl
+    sim/obj_boot_t80/Vsim_system --rom ... --cart1 inttest.rom --frames 530 --trace sim.log
+    python3 tools/cmp_inttest.py omsx.log sim.log [-v]
+
+Every case is interrupted at the same instruction as in openMSX, with the
+same registers. This needed one T80 change: on an NMOS Z80, an interrupt
+accepted right after `LD A,I` or `LD A,R` leaves P/V at 0 instead of IFF2
+(openMSX models it; maskable interrupts only).
+
 ## Roadmap
 
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
    (drawn by the command engine), then the TEXT1 prompt.
 2. **Z80 accuracy.** Instruction results and timing match openMSX (see
-   above), MEMPTR included. Still open: interrupt acceptance timing.
+   above), MEMPTR included, and interrupts are accepted at the same
+   T-state.
 3. **V9938.** Done except the items above; every screen mode compared with
    openMSX screenshots, raster effects and split screens included (see
    above).
