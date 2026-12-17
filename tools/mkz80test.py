@@ -17,9 +17,15 @@ T-states, the rest being the same code).
 Left out: HALT, EI, RST (they leave the test), and LD A,R is run right
 after LD R,A (R depends on the whole boot otherwise).
 
-    python3 tools/mkz80test.py z80test.rom [cases.txt]
+    python3 tools/mkz80test.py [--memptr] z80test.rom [cases.txt]
+
+--memptr writes a second cartridge with only the MEMPTR cases (instructions
+that set MEMPTR, each followed by BIT 0,(HL)); they do not fit in the first.
 """
 import sys
+
+MEMPTR_MODE = '--memptr' in sys.argv
+ARGS = [a for a in sys.argv[1:] if a != '--memptr']
 
 BASE = 0x4000
 rom = bytearray(b'\xFF' * 0x8000)
@@ -71,9 +77,11 @@ emit(0x08)                                  # EX AF,AF'
 # --- test cases ----------------------------------------------------------------
 cases = []
 
-def case(name, instr, af=0x5A00, pre=(), push_next=False, override=(), next_ref=None):
+def case(name, instr, af=0x5A00, pre=(), push_next=False, override=(), next_ref=None, post=()):
     """instr: list of bytes; next_ref: offsets in instr (relative) that get
     the address after the instruction (jump targets)."""
+    if name.startswith('MEMPTR') != MEMPTR_MODE:
+        return
     cases.append(name)
     emit(0x31); emit16(0xF000)              # LD SP,F000
     if push_next:
@@ -105,6 +113,7 @@ def case(name, instr, af=0x5A00, pre=(), push_next=False, override=(), next_ref=
     if push_next:
         out[pos_ret] = nxt & 0xFF
         out[pos_ret + 1] = nxt >> 8
+    emit(*post)
     emit(0xCD); emit_ref('log')             # CALL log
 
 NN = 0xE030                                 # memory operand
@@ -197,7 +206,7 @@ for op in ED_OPS:
                                          0xA1, 0xB1, 0xA9, 0xB9) else [0x5A00]):
         n0 = len(out)
         case(f"ED {op:02X} AF={af:04X}", b, af=af, push_next=push, override=ov)
-        if op == 0x7B:
+        if op == 0x7B and not MEMPTR_MODE:
             patch.setdefault('spword', []).append(None)
             # find the operand: after the instruction bytes ED 7B
             i = out.index(bytes([0xED, 0x7B]), n0)
@@ -212,6 +221,49 @@ for pfx in (0xDD, 0xFD):
         case(f"{pfx:02X} {op:02X}", b, af=0x5A00, push_next=push, override=ov, next_ref=nref)
     for op in range(256):
         case(f"{pfx:02X} CB 05 {op:02X}", [pfx, 0xCB, 0x05, op], af=0x5A01)
+
+# MEMPTR: each instruction that sets it, then BIT 0,(HL), whose X/Y flags are
+# MEMPTR bits 11 and 13 (two register sets, two values of A)
+MP = [('LD A,(BC)', [0x0A]), ('LD A,(DE)', [0x1A]), ('LD (BC),A', [0x02]), ('LD (DE),A', [0x12]),
+      ('LD A,(nn)', [0x3A, 0x30, 0xE0]), ('LD (nn),A', [0x32, 0x30, 0xE0]),
+      ('LD HL,(nn)', [0x2A, 0x30, 0xE0]), ('LD (nn),HL', [0x22, 0x30, 0xE0]),
+      ('LD BC,(nn)', [0xED, 0x4B, 0x30, 0xE0]), ('LD DE,(nn)', [0xED, 0x5B, 0x30, 0xE0]),
+      ('LD (nn),BC', [0xED, 0x43, 0x30, 0xE0]), ('LD (nn),SP', [0xED, 0x73, 0x30, 0xE0]),
+      ('LD IX,(nn)', [0xDD, 0x2A, 0x30, 0xE0]), ('LD (nn),IY', [0xFD, 0x22, 0x30, 0xE0]),
+      ('JP nn', [0xC3, 0, 0], [1]), ('JP NZ,nn', [0xC2, 0, 0], [1]), ('JP Z,nn', [0xCA, 0, 0], [1]),
+      ('CALL nn', [0xCD, 0, 0], [1]), ('CALL NZ,nn', [0xC4, 0, 0], [1]), ('CALL Z,nn', [0xCC, 0, 0], [1]),
+      ('JR', [0x18, 0]), ('JR NZ', [0x20, 0]), ('JR Z', [0x28, 0]), ('DJNZ', [0x10, 0]),
+      ('RET', [0xC9], None, True), ('RET NZ', [0xC0], None, True), ('RET Z', [0xC8], None, True),
+      ('RETN', [0xED, 0x45], None, True), ('RETI', [0xED, 0x4D], None, True),
+      ('EX (SP),HL', [0xE3]), ('EX (SP),IX', [0xDD, 0xE3]),
+      ('ADD HL,BC', [0x09]), ('ADD HL,SP', [0x39]), ('ADD IX,DE', [0xDD, 0x19]), ('ADD IY,IY', [0xFD, 0x29]),
+      ('ADC HL,BC', [0xED, 0x4A]), ('SBC HL,DE', [0xED, 0x52]),
+      ('IN A,(n)', [0xDB, 0x2C]), ('OUT (n),A', [0xD3, 0x2C]),
+      ('IN B,(C)', [0xED, 0x40]), ('IN F,(C)', [0xED, 0x70]), ('OUT (C),A', [0xED, 0x79]), ('OUT (C),0', [0xED, 0x71]),
+      ('LDI', [0xED, 0xA0]), ('LDD', [0xED, 0xA8]), ('LDIR', [0xED, 0xB0]), ('LDDR', [0xED, 0xB8]),
+      ('CPI', [0xED, 0xA1]), ('CPD', [0xED, 0xA9]), ('CPIR', [0xED, 0xB1]), ('CPDR', [0xED, 0xB9]),
+      ('INI', [0xED, 0xA2]), ('IND', [0xED, 0xAA]), ('OUTI', [0xED, 0xA3]), ('OUTD', [0xED, 0xAB]),
+      ('INIR', [0xED, 0xB2]), ('OTDR', [0xED, 0xBB]),
+      ('RLD', [0xED, 0x6F]), ('RRD', [0xED, 0x67]),
+      ('LD A,(IX+5)', [0xDD, 0x7E, 0x05]), ('LD (IY+5),A', [0xFD, 0x77, 0x05]),
+      ('INC (IX-3)', [0xDD, 0x34, 0xFD]), ('LD (IX+5),n', [0xDD, 0x36, 0x05, 0x77]),
+      ('BIT 0,(IX+5)', [0xDD, 0xCB, 0x05, 0x46]), ('SET 1,(IY-7)', [0xFD, 0xCB, 0xF9, 0xCE]),
+      ('LD A,I', [0xED, 0x57]), ('NOP', [0x00])]
+REGSETS = [('E0', []), ('08', [(0x01, 0x2C, 0x08), (0x11, 0x20, 0x28), (0x21, 0x00, 0x18),
+                               (0xDD, 0x21, 0x00, 0x38), (0xFD, 0x21, 0x00, 0x2F)])]
+for rs, rov in REGSETS:
+    for m in MP:
+        name, b = m[0], m[1]
+        nref = m[2] if len(m) > 2 else None
+        push = m[3] if len(m) > 3 else False
+        ov = list(rov)
+        if name in ('LDIR', 'LDDR', 'CPIR', 'CPDR'):
+            ov.append((0x01, 0x03, 0x00))
+        if name in ('INIR', 'OTDR'):
+            ov.append((0x01, 0x2C, 0x03))
+        for af in (0x5A00, 0xA5FF):
+            case(f"MEMPTR {name} regs {rs} AF={af:04X}", list(b), af=af, push_next=push, override=ov,
+                 next_ref=nref, post=(0xCB, 0x46))
 
 # end: interrupts back on, return to the BIOS
 emit(0x31); emit16(0xF000)
@@ -265,7 +317,7 @@ for p in patch.get('spword', []):
 if len(out) > len(rom):
     sys.exit(f"too big: {len(out)} bytes")
 rom[:len(out)] = out
-open(sys.argv[1], 'wb').write(rom)
-if len(sys.argv) > 2:
-    open(sys.argv[2], 'w').write('\n'.join(cases) + '\n')
+open(ARGS[0], 'wb').write(rom)
+if len(ARGS) > 1:
+    open(ARGS[1], 'w').write('\n'.join(cases) + '\n')
 print(f"{len(cases)} cases, {len(out)} bytes")

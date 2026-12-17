@@ -525,6 +525,9 @@ begin
                         when aXY =>
                             if XY_State = "00" then
                                 A <= RegBusC;
+                                if SetWZ = "01" then          -- RLD/RRD: MEMPTR = HL + 1
+                                    WZ <= RegBusC + "1";
+                                end if;
                             else
                                 if NextIs_XY_Fetch = '1' then
                                     A <= std_logic_vector(PC);
@@ -563,6 +566,9 @@ begin
                             end if;
                         when aDE =>
                             A <= RegBusC;
+								if SetWZ = "01" then          -- LD A,(DE): MEMPTR = DE + 1
+									WZ <= RegBusC + "1";
+								end if;
 								if SetWZ = "10" then
 									WZ(7 downto 0) <= RegBusC(7 downto 0) + "1";
 									WZ(15 downto 8) <= ACC;
@@ -573,6 +579,9 @@ begin
                             else
                                 A(15 downto 8) <= DI_Reg;
 									A(7 downto 0) <= WZ(7 downto 0);
+									if SetWZ = "01" then      -- LD A,(nn): MEMPTR = nn + 1
+										WZ <= (DI_Reg & WZ(7 downto 0)) + "1";
+									end if;
 									if SetWZ = "10" then
 										WZ(7 downto 0) <= WZ(7 downto 0) + "1";
 										WZ(15 downto 8) <= ACC;

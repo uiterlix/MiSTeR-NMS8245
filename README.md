@@ -233,9 +233,13 @@ case by case, values and T-states:
     sim/obj_boot_t80/Vsim_system --rom ... --cart1 z80test.rom --frames 290 --trace sim.log
     python3 tools/cmp_z80test.py cases.txt omsx.log sim.log
 
-It found four T80 bugs, now fixed in `rtl/cpu`: `INC/DEC DE` with a DD/FD
-prefix changed BC, `RET`/`JP nn` did not set MEMPTR (seen in the X/Y flags
-of `BIT n,(HL)`), SCF/CCF X/Y flags are `(F | A)` on an NMOS Z80, and ED 77
+`--memptr` builds a second cartridge (268 cases) with every instruction that
+sets MEMPTR, each followed by `BIT 0,(HL)`, whose X/Y flags show MEMPTR bits
+11 and 13, with two register sets and two values of A.
+
+It found these T80 bugs, now fixed in `rtl/cpu`: `INC/DEC DE` with a DD/FD
+prefix changed BC, `RET`/`JP nn`, `LD A,(BC)`, `LD A,(DE)`, `LD A,(nn)` and
+`RLD`/`RRD` did not set MEMPTR (seen in the X/Y flags of `BIT n,(HL)`), SCF/CCF X/Y flags are `(F | A)` on an NMOS Z80, and ED 77
 and ED 7E were swapped (NOP / IM 2). All values now match. The 9 undocumented
 `ED xx` NOPs take 10 T-states in the core (two M1 cycles, as on a Z80) and 5
 in openMSX, which counts only one.
@@ -245,8 +249,7 @@ in openMSX, which counts only one.
 1. **Boot to BASIC.** Test on hardware with the 1.08 ROM: the MSX2 logo
    (drawn by the command engine), then the TEXT1 prompt.
 2. **Z80 accuracy.** Instruction results and timing match openMSX (see
-   above). Still open: interrupt acceptance timing, and MEMPTR after
-   instructions that the test does not put before `BIT n,(HL)`.
+   above), MEMPTR included. Still open: interrupt acceptance timing.
 3. **V9938.** Done except the items above; next is comparing whole frames
    with openMSX screenshots of test programs.
 4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
