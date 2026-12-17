@@ -33,6 +33,7 @@ module v9938
 	// CPU interface
 	input      [1:0] port,         // port of the current access (A1:A0)
 	input            wr,           // one-clock write strobe
+	input            rd_start,     // one-clock strobe at the start of a read (IORQ falls)
 	input            rd_end,       // one-clock strobe after a read completed
 	input      [1:0] rd_port,      // port of the read that just completed
 	input      [7:0] din,
@@ -348,10 +349,15 @@ always @* begin
 	endcase
 end
 
+// A status read takes its value, and has its side effects, at the start of
+// the read: the moment openMSX's I/O timestamp stands for (T2 of the I/O
+// cycle), which is also what the F/FH lost windows are measured from.
+reg  [7:0] status_l;
+
 always @* begin
 	case(port)
 		2'd0: dout = cpu_data;
-		2'd1: dout = status;
+		2'd1: dout = rd_start ? status : status_l;
 		default: dout = 8'hFF;
 	endcase
 end
@@ -579,15 +585,16 @@ always @(posedge clk) begin
 		end
 
 		//------------------------------------------------------------------
-		// Read side effects (after the read completed)
+		// Read side effects: VRAM after the read, status at its start
 		//------------------------------------------------------------------
-		if(rd_end) begin
-			case(rd_port)
-				2'd0: begin
-					first <= 0;
-					start_request(1);           // read ahead the next byte
-				end
+		if(rd_end && rd_port == 2'd0) begin
+			first <= 0;
+			start_request(1);                   // read ahead the next byte
+		end
+		if(rd_start) begin
+			case(port)
 				2'd1: begin
+					status_l <= status;
 					first <= 0;
 					if(R[15][3:0] == 4'd0) begin
 						F      <= 0;
@@ -798,7 +805,7 @@ wire  [3:0] px16     = sub[4:1];         // pixel 0..15 (512) or 0..5 (text2)
 
 reg   [3:0] pix;                         // palette index
 reg   [7:0] pix8;                        // G7 direct colour
-reg         pix_tr;                      // transparent (colour 0 and TP=0)
+reg         pix_tr;                      // shows the backdrop (colour 0)
 
 wire  [3:0] fg = R[7][7:4];
 wire  [3:0] bg = R[7][3:0];
@@ -826,11 +833,16 @@ always @* begin
 	end
 	else if(md_g6)  pix = px16[0] ? cb[px16[3:1]][3:0] : cb[px16[3:1]][7:4];
 	else if(md_g7)  pix8 = cb[px8];
-	pix_tr = ~tp & (md_g7 ? (pix8 == 0) : (pix == 0));
+	// Colour 0 shows the backdrop when TP=0, except: G7 never (openMSX
+	// SDLRasterizer::precalcColorIndex0), TEXT1/TEXT2/MC always, whatever
+	// TP says (measured on a V9958, openMSX issue 2218)
+	pix_tr = md_g7 ? 1'b0 : (pix == 0) & (~tp | md_text1 | md_text2 | md_mc);
 end
 
-// Border / backdrop: G7 = R#7 as direct colour, G5 = R#7 bits 3-2 / 1-0
-wire [3:0] border_idx = md_g5 ? {2'b00, hcnt[1] ? R[7][1:0] : R[7][3:2]} : R[7][3:0];
+// Border / backdrop: G7 = R#7 as direct colour, G5 = R#7 bits 3-2 for even
+// pixels, 1-0 for odd ones (openMSX SDLRasterizer::getBorderColors; in the
+// display area hcnt[1] = 1 on even pixels)
+wire [3:0] border_idx = md_g5 ? {2'b00, hcnt[1] ? R[7][3:2] : R[7][1:0]} : R[7][3:0];
 
 
 function [8:0] g7_rgb(input [7:0] c);     // GGGRRRBB -> {R,B,G}

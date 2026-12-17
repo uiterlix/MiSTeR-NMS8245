@@ -389,6 +389,7 @@ v9938 vdp
 	.reset(reset),
 	.port(port[1:0]),
 	.wr(io_wr_s & sel_vdp),
+	.rd_start(io_rd & ~io_rd_d & sel_vdp),
 	.rd_end(io_rd_end & (io_rd_port[7:3] == 5'b10011)),
 	.rd_port(io_rd_port[1:0]),
 	.din(cpu_dout),

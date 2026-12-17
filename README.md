@@ -124,7 +124,8 @@ V9938/V9958 chips:
   pulse with IE1 off, blink, even/odd; horizontal and vertical adjust.
 - **Display:** TEXT1, TEXT1Q, TEXT2 (blink), MULTICOLOR(Q), G1-G7, planar
   G6/G7, table addressing by register mask (mirroring like the real chip),
-  TP, border colours of G5/G7.
+  TP (colour 0 is always opaque in G7 and always transparent in TEXT1/2 and
+  MULTICOLOR), border colours of G5/G7.
 - **CPU VRAM access:** through the measured access slot tables; request
   registered 29 clocks after the port access, 16 (18 for late slots) memory
   cycles of lookahead, line padding, tight slots, dummy reads; a request
@@ -139,6 +140,33 @@ V9938/V9958 chips:
 
 Also the undocumented fast blink (R#1 bit 2). Not yet: superimpose/digitize,
 light pen/mouse.
+
+A status read takes its value, and has its side effects (F/FH cleared,
+sprite status reset), at the start of the I/O cycle, where openMSX puts the
+read and from where the flag-lost windows were measured.
+
+### Screen test
+
+`tools/mkvdptest.py` builds a cartridge that shows eleven screens: TEXT1,
+TEXT2 with blink, G1 and G2 with mode 1 sprites (magnified, 5th sprite, EC),
+MC, G3 with mode 2 sprites (colour per line, CC/IC, 9 on a line), G4 with
+every logical operation and LINE/LMMM/HMMM/YMMM/PSET, a custom palette and
+R#23 scrolling, G7 (256 colours), G6 and G5. It writes a marker to I/O port
+2Eh as each screen starts; screenshots are taken a fixed time after each
+marker on both sides and compared pixel by pixel (512 per line):
+
+    python3 tools/mkvdptest.py vdptest.rom
+    SHOTDIR=shots openmsx -machine Philips_NMS_8245 -cart vdptest.rom -script tools/openmsx_shots.tcl
+    sim/obj_boot_t80/Vsim_system --rom ... --cart1 vdptest.rom --frames 1050 --every 1 \
+        --out simframes --marks marks.log > sim.txt
+    python3 tools/cmp_vdptest.py sim.txt marks.log shots
+
+All eleven screens match openMSX 18.0 with 0 differing pixels, after two
+fixes: colour 0 in G7 was transparent, and the G5 border colours were on
+the wrong pixels. (The screens change later in the simulation than in
+openMSX 18: the test waits 40 frames by polling S#0, and in the core one of
+three of those reads falls in the window that loses F, as openMSX 22 models
+from measurements; openMSX 18 has no such window.)
 
 ## Disk drive
 
@@ -250,8 +278,9 @@ in openMSX, which counts only one.
    (drawn by the command engine), then the TEXT1 prompt.
 2. **Z80 accuracy.** Instruction results and timing match openMSX (see
    above), MEMPTR included. Still open: interrupt acceptance timing.
-3. **V9938.** Done except the items above; next is comparing whole frames
-   with openMSX screenshots of test programs.
+3. **V9938.** Done except the items above; every screen mode compared with
+   openMSX screenshots (see above). Next: raster effects (mid-screen register
+   changes, line interrupts) in the screen test.
 4. **WD2793 + drive.** Done. Possible: a second drive, DMK images.
 5. **RTC.** Time keeping and initialisation from the MiSTer clock done
    (files get the right date). Next: saving the battery-backed memory

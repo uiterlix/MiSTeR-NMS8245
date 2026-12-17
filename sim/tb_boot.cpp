@@ -8,6 +8,7 @@
 // --every   save every Nth frame (the last frame is always saved)
 // --out     output directory for frame_NNNN.png
 // --trace   log every opcode fetch (M1) and I/O cycle to a file
+// --marks   log the writes to I/O port 2Eh (test cartridge markers) to a file
 // --type    type this text on the keyboard once BASIC is up (\n = RETURN)
 // --type-at frame at which typing starts (default 520, BASIC is up by then)
 // --disk    .dsk image in drive A (inserted before reset)
@@ -135,7 +136,7 @@ struct KeyEvent { uint64_t at; uint8_t code; bool pressed; };
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
 
-    std::string rom_path, out_dir = "frames", trace_path, type_text;
+    std::string rom_path, out_dir = "frames", trace_path, marks_path, type_text;
     int type_at = 520;
     std::string disk_path, disk_out, cart_path[2], cas_path;
     int cart_type[2] = {0, 0};
@@ -148,6 +149,7 @@ int main(int argc, char** argv) {
         else if (a == "--every") every = atoi(next().c_str());
         else if (a == "--out") out_dir = next();
         else if (a == "--trace") trace_path = next();
+        else if (a == "--marks") marks_path = next();
         else if (a == "--type") {
             std::string t = next();
             for (size_t i = 0; i < t.size(); i++) {   // \n in the argument means RETURN
@@ -174,6 +176,7 @@ int main(int argc, char** argv) {
     if (n != 65536) { fprintf(stderr, "%s: expected 65536 bytes, got %zu\n", rom_path.c_str(), n); return 2; }
     mkdir(out_dir.c_str(), 0755);
     FILE* trace = trace_path.empty() ? nullptr : fopen(trace_path.c_str(), "w");
+    FILE* marks = marks_path.empty() ? nullptr : fopen(marks_path.c_str(), "w");
 
     top = new Vsim_system;
     top->ps2_key = 0;
@@ -240,6 +243,10 @@ int main(int argc, char** argv) {
             if (!m1) m1_clocks++;
             else { first_m1_clocks = m1_clocks; measuring = false; }
         }
+        if (marks && old_iorq && !iorq && m1 && !top->dbg_wr_n && (top->dbg_a & 0xFF) == 0x2E) {
+            fprintf(marks, "%llu %02X\n", (unsigned long long)cycles, top->dbg_d);
+            fflush(marks);
+        }
         if (trace && old_iorq && !iorq && m1) {
             io_pending = true; io_at = cycles;
         }
@@ -279,7 +286,8 @@ int main(int argc, char** argv) {
                 char path[512];
                 snprintf(path, sizeof(path), "%s/frame_%04d.png", out_dir.c_str(), frame);
                 write_png(path, W, H, fb);
-                printf("frame %4d  t=%6.2fs  PC=%04X  -> %s\n", frame, cycles / 21477270.0, last_pc, path);
+                printf("frame %4d  t=%6.2fs  PC=%04X  clock %llu  -> %s\n", frame, cycles / 21477270.0, last_pc,
+                       (unsigned long long)cycles, path);
                 fflush(stdout);
             }
             y = 0;
@@ -310,6 +318,7 @@ int main(int argc, char** argv) {
     if (sdr.errors) printf("SDRAM: %llu protocol errors\n", (unsigned long long)sdr.errors);
     if (!disk_out.empty() && !sd.save(disk_out)) perror(disk_out.c_str());
     if (trace) fclose(trace);
+    if (marks) fclose(marks);
     delete top;
     return 0;
 }

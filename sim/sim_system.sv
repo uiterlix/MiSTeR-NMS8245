@@ -235,7 +235,7 @@ nms8245_core core
 
 assign cpu_clk_o  = cpu_clk;
 assign dbg_a      = cpu_a;
-assign dbg_d      = D;
+assign dbg_d      = cpu_rd_n ? D : cpu_din;   // reads: the data going into the CPU
 assign dbg_m1_n   = cpu_m1_n;
 assign dbg_mreq_n = cpu_mreq_n;
 assign dbg_iorq_n = cpu_iorq_n;
