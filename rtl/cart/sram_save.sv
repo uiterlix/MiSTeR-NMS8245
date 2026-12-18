@@ -76,25 +76,25 @@ reg big;                                // this transfer: 16 blocks
 assign sd_blk_cnt = big ? 6'd15 : 6'd0;
 
 //----------------------------------------------------------------------------
-// Block buffer (true dual port: hps_io / sequencer)
+// Block buffer: hps_io's during a transfer (sd_ack), else the sequencer's.
+// One port, so that Quartus makes it a RAM block (the true dual port version
+// became flip-flops).
 //----------------------------------------------------------------------------
 reg  [7:0] buff[8192];
-reg  [7:0] a_q, b_q;
+reg  [7:0] b_q;
 reg [12:0] b_addr;
 reg        b_we;
 reg  [7:0] b_wdata;
+wire [12:0] m_addr = sd_ack ? sd_buff_addr[12:0] : b_addr;
+wire        m_we   = sd_ack ? sd_buff_wr : b_we;
+wire  [7:0] m_din  = sd_ack ? sd_buff_dout : b_wdata;
 
 always @(posedge clk) begin
-	if(sd_ack & sd_buff_wr) begin buff[sd_buff_addr[12:0]] <= sd_buff_dout; a_q <= sd_buff_dout; end
-	else a_q <= buff[sd_buff_addr[12:0]];
+	if(m_we) buff[m_addr] <= m_din;
+	b_q <= buff[m_addr];
 end
 
-always @(posedge clk) begin
-	if(b_we) begin buff[b_addr] <= b_wdata; b_q <= b_wdata; end
-	else b_q <= buff[b_addr];
-end
-
-assign sd_buff_din = a_q;
+assign sd_buff_din = b_q;
 
 //----------------------------------------------------------------------------
 // Changed flash blocks

@@ -132,7 +132,7 @@ spec:
 
   post {
     always {
-      archiveArtifacts artifacts: 'output_files/*.summary, output_files/*.flow.rpt, output_files/*.sta.rpt',
+      archiveArtifacts artifacts: 'output_files/*.summary, output_files/*.flow.rpt, output_files/*.map.rpt, output_files/*.sta.rpt',
                        allowEmptyArchive: true
     }
     success {
