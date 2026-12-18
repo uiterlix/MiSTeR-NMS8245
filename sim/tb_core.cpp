@@ -374,6 +374,7 @@ static void load_cart(int slot, const std::vector<uint8_t>& v, int type) {
     ticks(4);
     top->cart_dl = 0;
     ticks(4);
+    for (int n = 0; top->sav_busy && n < 100000000; n++) tick();   // a flash chip is filled
     top->reset = 0;
     ticks(10);
 }
@@ -746,7 +747,7 @@ static void mount_sav(const std::vector<uint8_t>& d, int slot) {
     sav.mount();
     ticks(4);
     int n = 0;
-    while (top->sav_busy && n < 5000000) { tick(); n++; }
+    while (top->sav_busy && n < 100000000) { tick(); n++; }
     top->reset = 0;
     ticks(10);
 }
@@ -842,6 +843,256 @@ static void test_sram() {
     out(0xA8, 0x00);
     sav.grow = false;
     top->cart1_type = 0; top->cart2_type = 0;
+}
+
+// ---- flash cartridges ----------------------------------------------------
+enum { C_MFRSCC = 62, C_MANBOW = 63, C_MANBOW2 = 64, C_HAMA = 65, C_RBSC = 66, C_MFRP = 67, C_KUC = 68,
+       C_REPRO1 = 69, C_REPRO2 = 70, C_YAMA = 71, C_A16X = 72, C_MATRAI = 73, C_ROMHUN = 74 };
+// another mapper type for the loaded image, with a reset
+static void retype(int type) {
+    top->cart1_type = type;
+    top->reset = 1; ticks(10);
+    for (int n = 0; top->sav_busy && n < 100000000; n++) tick();
+    top->reset = 0; ticks(10);
+    out(0xA8, 0x55);
+}
+// wait until two reads of a status byte agree (toggle bit); clocks taken
+static uint64_t fl_wait(uint16_t a) {
+    uint64_t t0 = cycles;
+    for (int n = 0; n < 4000000; n++) if (rd12(a) == rd12(a)) break;
+    return cycles - t0;
+}
+// u1/u2: CPU addresses of the two unlock cycles
+static void fl_cmd(uint16_t u1, uint16_t u2, uint8_t c) { wr(u1, 0xAA); wr(u2, 0x55); wr(u1, c); }
+static void fl_prog(uint16_t u1, uint16_t u2, uint16_t a, uint8_t d) { fl_cmd(u1, u2, 0xA0); wr(a, d); fl_wait(a); }
+
+static void test_flash() {
+    printf("Flash cartridge: MegaFlashROM SCC (AM29F040B), 128 KB image\n");
+    auto img = make_img(0x20000);
+    img[0x12345] = 0xF0;
+    sav.grow = true;
+    load_cart(1, img, C_MFRSCC);
+    mount_sav({}, 1);
+    out(0xA8, 0x55);
+    check("save file available", top->sav_avail, 1);
+    check("reset: A000 = block 3", rd12(0xA000), at(img, 3, 0xA000));
+    wr(0x5000, 0x1F);
+    check("past the image: FF", rd12(0x4567), 0xFF);
+    wr(0x5000, 0x3F);
+    check("... up to the end of the chip", rd12(0x5FFF), 0xFF);
+    wr(0x5000, 0x49);
+    check("block 49h wraps at 64 blocks", rd12(0x4345), at(img, 9, 0x4345));
+    wr(0x5000, 0);
+    fl_cmd(0x4555, 0x42AA, 0x90);
+    check("autoselect: AMD", rd12(0x4000), 0x01);
+    check("... AM29F040B", rd12(0x4001), 0xA4);
+    check("... sector not protected", rd12(0x4002), 0x00);
+    wr(0x4000, 0xF0);
+    check("reset command: array again", rd12(0x4001), at(img, 0, 0x4001));
+    wr(0x5000, 9);                               // 12000-13FFF at 4000
+    fl_cmd(0x4555, 0x42AA, 0xA0);
+    wr(0x4345, 0x30);
+    uint8_t s1 = rd12(0x4345), s2 = rd12(0x4345);
+    check("programming: DQ7 inverted, DQ6 toggles", (s1 & 0x80) | ((s1 ^ s2) & 0x40), 0xC0);
+    check_range("... takes 7 us", fl_wait(0x4345), 20, (uint64_t)(12 * US));
+    check("byte programmed", rd12(0x4345), 0x30);
+    check("neighbour unchanged", rd12(0x4346), at(img, 9, 0x4346));
+    fl_cmd(0x4555, 0x42AA, 0xA0); wr(0x4345, 0xFF); for (int i = 0; i < 40; i++) rd12(0x4345);
+    check("0 -> 1 fails: DQ5", rd12(0x4345) & 0x20, 0x20);
+    wr(0x4000, 0xF0);
+    check("... cell keeps 30", rd12(0x4345), 0x30);
+    wr(0x4555, 0xAA); wr(0x42AA, 0x55); wr(0x4556, 0xA0); wr(0x4345, 0x00); for (int i = 0; i < 40; i++) rd12(0x4345);
+    check("wrong unlock address: nothing happens", rd12(0x4345), 0x30);
+
+    uint64_t w0 = sav.writes;
+    out(0xA8, 0x00); pulse_save(); wait_writes(w0 + 0x92);
+    check("save: blocks up to the changed one", (unsigned)sav.data.size(), 0x92 * 512);
+    check("... the byte", sav.data[0x12345], 0x30);
+    check("... image data before it", sav.data[0x100], img[0x100]);
+    out(0xA8, 0x55);
+    wr(0x5000, 1); fl_prog(0x4555, 0x42AA, 0x4000, 0x00);
+    w0 = sav.writes;
+    out(0xA8, 0x00); pulse_save(); wait_writes(w0 + 1);
+    check("next save: only the changed block", (unsigned)(sav.writes - w0), 1);
+    check("... the byte", sav.data[0x2000], 0x00);
+
+    printf("Flash cartridge: sector erase\n");
+    out(0xA8, 0x55);
+    wr(0x5000, 9);
+    uint64_t t0 = cycles;
+    wr(0x4555, 0xAA); wr(0x42AA, 0x55); wr(0x4555, 0x80); wr(0x4555, 0xAA); wr(0x42AA, 0x55); wr(0x4345, 0x30);
+    check("erase timer not over: DQ3 = 0", rd12(0x4345) & 0x88, 0x00);
+    ticks((int)(60 * US));
+    check("... then 1", rd12(0x4345) & 0x88, 0x08);
+    ticks((int)(1000 * US));
+    wr(0x4000, 0xB0); ticks((int)(30 * US));
+    check("suspended: other sector readable", (wr(0x7000, 0), rd12(0x6100)), at(img, 0, 0x6100));
+    { uint8_t a = rd12(0x4345), b = rd12(0x4345); check("... DQ2 toggles in the erased one", (a ^ b), 0x04); }
+    wr(0x4000, 0x30);
+    for (int n = 0; n < 4000000 && !(rd12(0x4345) & 0x80); n++) {}
+    check_range("finished after 1 s (ms)", (uint64_t)((cycles - t0) / US / 1000), 1000, 1010);
+    check("sector 1 is FF", rd12(0x4345), 0xFF);
+    wr(0x5000, 15);
+    check("... to its end", rd12(0x5FFF), 0xFF);
+    wr(0x5000, 8);
+    check("... from its start", rd12(0x4000), 0xFF);
+    wr(0x5000, 7);
+    check("sector 0 unchanged", rd12(0x5FFF), at(img, 7, 0x5FFF));
+    w0 = sav.writes;
+    out(0xA8, 0x00); pulse_save(); wait_writes(w0 + 128);
+    check("save: the 128 blocks of the sector", (unsigned)(sav.writes - w0), 128);
+
+    auto file = sav.data;
+    load_cart(1, img, C_MFRSCC);
+    mount_sav(file, 1);
+    out(0xA8, 0x55);
+    wr(0x5000, 9);
+    check("loaded again with the file: erased byte", rd12(0x4345), 0xFF);
+    wr(0x5000, 1);
+    check("... programmed byte", rd12(0x4000), 0x00);
+    check("... other bytes", rd12(0x4001), at(img, 1, 0x4001));
+    wr(0x9000, 0x3F); wr(0x9801, 0x5A);
+    check("SCC at 9800", rd12(0x9801), 0x5A);
+
+    printf("Flash cartridge: Manbow 2 (only the last 64 KB writable)\n");
+    auto im5 = make_img(0x80000);
+    for (int i = 0x70000; i < 0x80000; i++) im5[i] = 0xFF;
+    load_cart(1, im5, C_MANBOW2);
+    mount_sav({}, 1);
+    out(0xA8, 0x55);
+    fl_prog(0x4555, 0x42AA, 0x4010, 0x00);
+    check("sector 0 is protected", rd12(0x4010), at(im5, 0, 0x4010));
+    fl_cmd(0x4555, 0x42AA, 0x90);
+    check("autoselect: protected", rd12(0x4002), 0x01);
+    wr(0x4000, 0xF0);
+    wr(0x5000, 0x38); fl_prog(0x4555, 0x42AA, 0x4010, 0x12);
+    check("last sector programmed", rd12(0x4010), 0x12);
+    w0 = sav.writes;
+    out(0xA8, 0x00); pulse_save(); wait_writes(w0 + 1);
+    check("file holds that sector only", (unsigned)sav.data.size(), 512);
+    check("... the byte", sav.data[0x10], 0x12);
+    out(0x10, 7); out(0x11, 0xB8);
+    check("PSG at 10h, read at 12h", in(0x12), 0xB8);
+    out(0x10, 0); out(0x11, 1); out(0x10, 1); out(0x11, 0); out(0x10, 8);
+    { int lo = 99999, hi = -99999;
+      out(0x11, 15);
+      for (int i = 0; i < 4000; i++) { ticks(1); int v = (int16_t)top->audio; if (v < lo) lo = v; if (v > hi) hi = v; }
+      check_range("... and it sounds", hi - lo, 5200, 5300); out(0x11, 0); }
+
+    printf("Flash cartridge: 8 MB chips (one image, changing the type)\n");
+    sav.grow = false;
+    load_cart(1, img, C_KUC);
+    out(0xA8, 0x55);
+    check("Konami Ultimate Collection: 4000 = block 0", rd12(0x4001), at(img, 0, 0x4001));
+    wr(0x7FFE, 4);
+    check("offset register 4: A000 = block 7", rd12(0xA001), at(img, 7, 0xA001));
+    wr(0x7FFE, 0); wr(0x7FFF, 0xC0);
+    check("2 MB bank 3: FF", rd12(0x4001), 0xFF);
+    wr(0x7FFF, 0x12);                            // flash writable, banks off
+    fl_cmd(0x4AAA, 0x4555, 0x90);
+    check("M29W640GB: manufacturer", rd12(0x4000), 0x20);
+    check("... device", rd12(0x4002), 0x7E);
+    check("... odd bytes 0", rd12(0x4003), 0x00);
+    check("... device byte 2", rd12(0x401C), 0x10);
+    wr(0x4000, 0xF0);
+    wr(0x40AA, 0x98);
+    check("CFI: Q", rd12(0x4020), 'Q');
+    check("... size 2^23", rd12(0x404E), 23);
+    check("... 127 large sectors", rd12(0x4062), 0x7E);
+    wr(0x4000, 0xF0);
+    wr(0x4AAA, 0x56); wr(0xB000, 0x01 & img[0x7000]); wr(0xB001, 0); wr(0xB002, 0); wr(0xB003, 0);
+    fl_wait(0xB000);
+    check("quadruple byte program", rd12(0xB003) | rd12(0xB002) | rd12(0xB001), 0x00);
+    check("... next byte kept", rd12(0xB004), at(img, 3, 0xB004));
+
+    retype(C_REPRO1);
+    check("Repro V1: A000 = block 3", rd12(0xB004), at(img, 3, 0xB004));
+    out(0x13, 2);
+    check("main block 2: FF", rd12(0x4001), 0xFF);
+    out(0x13, 0);
+    wr(0xBFFE, 0x20); wr(0xB000, 0x80); wr(0xB880, 0x3C);
+    check("SCC+ at B800", rd12(0xB880), 0x3C);
+
+    retype(C_REPRO2);
+    wr(0x7FFE, 2); wr(0x6000, 5);
+    check("Repro V2, ASCII8 mode: 6000=5", rd12(0x4001), at(img, 5, 0x4001));
+    wr(0x7FFE, 3); wr(0x7000, 4);
+    check("... ASCII16 mode: 7000=4", rd12(0xA001), at(img, 9, 0xA001));
+    out(0x33, 1);
+    check("main block 1 (1 MB): FF", rd12(0x4001), 0xFF);
+
+    retype(C_YAMA);
+    wr(0x7FFF, 0x01);
+    check("Yamanooto: CFGR reads 80", rd12(0x7FFD), 0x80);
+    wr(0x7FFE, 1); wr(0x5000, 2);
+    check("offset 4: 5000=2 gives block 6", rd12(0x4001), at(img, 6, 0x4001));
+    check("mirrored at C000", rd12(0xC001), at(img, 6, 0x4001));
+    wr(0x7FFF, 0x10);
+    wr(0x4AAA, 0xAA); wr(0x4555, 0x55); wr(0x8000, 0x25); wr(0x8000, 3);
+    wr(0x8123, 0); wr(0x8120, 0); wr(0x8122, 0); wr(0x8121, 0); wr(0x8000, 0x29);
+    check_range("S29GL064N write buffer: us", (uint64_t)(fl_wait(0x8121) / US), 60, 95);
+    check("... 4 bytes", rd12(0x8120) | rd12(0x8121) | rd12(0x8122) | rd12(0x8123), 0);
+    check("... next byte kept", rd12(0x8124), at(img, 2, 0x8124));
+    wr(0x4AAA, 0xAA); wr(0x4555, 0x55); wr(0x8000, 0x25); wr(0x8000, 3); wr(0x8120, 0); wr(0x8140, 0);
+    check("other page: abort (DQ1)", rd12(0x8000) & 0x02, 0x02);
+    wr(0x8000, 0xF0);
+    check("... F0 is not enough", rd12(0x8000) & 0x02, 0x02);
+    fl_cmd(0x4AAA, 0x4555, 0xF0);
+    check("... AA 55 F0 is", rd12(0x8000), at(img, 2, 0x8000));
+
+    retype(C_A16X);
+    check("ASCII16-X: 8000 = 16 KB block 1", rd12(0x8001), at(img, 2, 0x8001));
+    check("... mirrored at 0000", rd12(0x0001), at(img, 2, 0x0001));
+    wr(0x7100, 0x02);
+    check("7100=2: block 102h: FF", rd12(0x8001), 0xFF);
+    wr(0x7000, 0x02);
+    check("7000=2", rd12(0x8001), at(img, 4, 0x8001));
+    wr(0x4AAA, 0x70);
+    check("S29GL064S status register", rd12(0x4000), 0x80);
+    check("... one read", rd12(0x4001), at(img, 0, 0x4001));
+
+    printf("Flash cartridge: MegaFlashROM SCC+ (M29W800DB)\n");
+    load_cart(1, img, C_MFRP);
+    out(0xA8, 0x55);
+    auto sw = [&](uint32_t block, uint16_t a) { return img[block * 0x2000 + (((a & 0xFFF) << 1) | ((a >> 12) & 1))]; };
+    check("4001 = flash address 2 (A12 is A0)", rd12(0x4001), sw(0, 0x4001));
+    check("5001 = flash address 3", rd12(0x5001), sw(0, 0x5001));
+    fl_cmd(0x4555, 0x5AAA, 0x90);
+    check("autoselect: 5B", rd12(0x4001), 0x5B);
+    wr(0x4000, 0xF0);
+    wr(0x7FFF, 0x80); wr(0x6800, 6);
+    check("ASCII8 mode: 6800=6", rd12(0x6001), sw(6, 0x6001));
+    wr(0x7FFF, 0xC0); wr(0x7000, 3);
+    check("ASCII16 mode: 7000=3", rd12(0xA001), sw(7, 0xA001));
+    wr(0x7FFF, 0x40); wr(0x6000, 2);
+    check("64 KB mode: 6000=2 at 4000", rd12(0x4001), img[2 * 0x4000 + 2]);
+    check("... C000 mapped too (bank 7 from before)", rd12(0xC001), img[7 * 0x4000 + 2]);
+    wr(0x7FFF, 0x10); wr(0xFFFF, 0x04);
+    check("subslots: FFFF reads inverted", rd12(0xFFFF), 0xFB);
+    check("... subslot 1 in page 1: 256 KB up: FF", rd12(0x4001), 0xFF);
+
+    printf("Matra INK, RBSC, ROM Hunter Mk2\n");
+    auto im1 = make_img(0x20000);
+    for (int i = 0x10000; i < 0x20000; i++) im1[i] = 0xFF;
+    load_cart(1, im1, C_MATRAI); out(0xA8, 0x55);
+    check("Matra INK: C001 = image C001", rd12(0xC001), im1[0xC001]);
+    fl_prog(0x4555, 0x42AA, 0x8010, 0x21);
+    check("writes go 64 KB up", rd12(0x8010), im1[0x8010]);
+    retype(C_MFRSCC); wr(0x5000, 12);
+    check("... found there", rd12(0x4010), 0x21);
+    load_cart(1, img, C_RBSC); out(0xA8, 0x55);
+    fl_cmd(0x4555, 0x42AA, 0x90);
+    check("RBSC: AM29F016D", rd12(0x4001), 0xAD);
+    load_cart(1, make_img(0x2000), C_ROMHUN); out(0xA8, 0x55);
+    check("ROM Hunter: 6001 mirrors the ROM", rd12(0x6001), img_val(1));
+    wr(0x3FFF, 0x02); wr(0x4001, 0x77); wr(0x3FFF, 0x08);
+    check("... RAM in 4000-7FFF", rd12(0x4001), 0x77);
+    wr(0x4001, 0x11);
+    check("... write-protected", rd12(0x4001), 0x77);
+
+    load_cart(1, {}, 0);
+    out(0xA8, 0x00);
+    top->cart1_type = 0;
 }
 
 int main(int argc, char** argv) {
@@ -1442,6 +1693,7 @@ int main(int argc, char** argv) {
     test_cart();
     test_mappers();
     test_sram();
+    test_flash();
 
     printf("SDRAM chip model\n");
     check("no SDRAM protocol errors", (unsigned)sdr.errors, 0);

@@ -1,7 +1,7 @@
 //============================================================================
 //  Cartridge slot: the board of a ROM cartridge (mapper, SRAM, SCC, DAC)
 //
-//  The ROM image lives in SDRAM (at most 2 MB per slot); this module maps CPU
+//  The ROM image lives in SDRAM (at most 8 MB per slot); this module maps CPU
 //  addresses of its slot to an offset in the image. Every mapper follows the
 //  openMSX class of the same name (src/memory/Rom*.cc): eight 8 KB banks,
 //  bank numbers wrap at the ROM size like RomBlocks::setRom (Konami: mask
@@ -46,6 +46,9 @@
 //  - RomRamFile: 16 KB SRAM at 8000-BFFF, writable after an unlock sequence
 //    of opcodes
 //
+//  Flash cartridges: the board is flash_board.sv, the chip amd_flash.sv; the
+//  image in SDRAM is the content of the chip. ROM Hunter Mk2 (RAM) is here.
+//
 //  Cartridges with more than a mapper: I/O ports (io_*: Zemina 90-in-1 77h,
 //  RetroHard 31-in-1 94h, Al-Alamiah 30-in-1 00-07h, Arc 7Fh, Keyboard
 //  Master 00h/20h), a write to 0000 in any slot (Super Lode Runner), opcode
@@ -56,7 +59,7 @@
 //  ROM mapping works, the games run silently.
 //============================================================================
 
-module cart_slot
+module cart_slot #(parameter CLK_HZ = 21328125)
 (
 	input             clk,
 	input             reset,          // also held during the download
@@ -65,9 +68,9 @@ module cart_slot
 	// image download
 	input             dl,
 	input             dl_wr,
-	input      [20:0] dl_addr,
+	input      [22:0] dl_addr,
 	input       [7:0] dl_data,
-	input       [5:0] force_type,     // 0 auto, else a T_* code
+	input       [6:0] force_type,     // 0 auto, else a T_* code
 
 	// CPU, slot selected
 	input             sel,
@@ -93,17 +96,32 @@ module cart_slot
 
 	output            rom_rd,         // the address reads the image (or the Sound Cartridge RAM)
 	output            ram_wr,         // the write goes to the Sound Cartridge RAM or the SRAM at rom_off
-	output     [20:0] rom_off,
+	output     [22:0] rom_off,
 	output            sram,           // rom_rd / ram_wr are for the SRAM (rom_off[14:0])
 	output reg  [6:0] sram_blocks,    // SRAM size in 512-byte blocks (0: none)
 	output            scc_rd,         // the address reads data made on the cartridge (SCC, RAM, status)
 	output      [7:0] scc_q,
-	output signed [10:0] sound,
-	output reg  [5:0] mtype           // T_* below
+	output signed [13:0] sound,       // SCC and DAC
+	output     [17:0] psg_sound,      // PSGs, full scale as the mixer in nms8245_core wants it
+	output reg  [6:0] mtype,          // T_* below
+
+	// flash chip: its cells are the image in SDRAM
+	output            flash,          // the cartridge has one
+	output     [22:0] sav_base,       // the part that is saved
+	output     [14:0] sav_blocks,
+	output            fl_busy,        // filling the chip past the image: hold the machine in reset
+	output            fl_req,
+	output            fl_we,
+	output            fl_w16,
+	output     [22:0] fl_maddr,
+	output      [7:0] fl_mdin,
+	input             fl_ready,
+	input       [7:0] fl_mq,
+	output            fl_changed
 );
 
 // Types; the codes are the OSD order (0 = auto)
-localparam [5:0]
+localparam [6:0]
 	T_PLAIN   = 1,  T_ASCII8  = 2,  T_ASCII16 = 3,  T_KONAMI  = 4,  T_SCC     = 5,
 	T_GEN8    = 6,  T_SCCP    = 7,  T_A8S8    = 8,  T_A8S2    = 9,  T_KOEI8   = 10,
 	T_KOEI32  = 11, T_WIZ     = 12, T_A16S2   = 13, T_A16S8   = 14, T_A8S32   = 15,
@@ -116,12 +134,17 @@ localparam [5:0]
 	T_DOOLY   = 46, T_MSXTRA  = 47, T_NEO8    = 48, T_NEO16   = 49, T_Z25     = 50,
 	T_Z80     = 51, T_Z90     = 52, T_Z126    = 53, T_K128    = 54, T_ALAM    = 55,
 	T_RH31    = 56, T_MULTI   = 57, T_MATRA   = 58, T_HQ      = 59, T_HQ2     = 60,
-	T_ARC     = 61, T_NONE    = 63;
+	T_ARC     = 61,
+	// flash cartridges (flash_board.sv)
+	T_MFRSCC  = 62, T_MANBOW  = 63, T_MANBOW2 = 64, T_HAMA    = 65, T_RBSC    = 66,
+	T_MFRP    = 67, T_KUC     = 68, T_REPRO1  = 69, T_REPRO2  = 70, T_YAMA    = 71,
+	T_A16X    = 72, T_MATRAI  = 73,
+	T_ROMHUN  = 74, T_NONE    = 127;
 
 //----------------------------------------------------------------------------
 // Download: size, header bytes, mapper register write counts
 //----------------------------------------------------------------------------
-reg [21:0] size = 0;
+reg [23:0] size = 0;              // image size (8 MB at most)
 reg  [7:0] h0[10];                // bytes 0000-0009
 reg  [7:0] h1[10];                // bytes 4000-4009
 reg  [7:0] r94;                   // byte 0094 (MSX-DOS2: register range)
@@ -146,14 +169,14 @@ always @(posedge clk) begin
 		r94 <= 0;
 	end
 	else if(dl & dl_wr) begin
-		size <= {1'b0, dl_addr} + 22'd1;
-		if(dl_addr < 21'd10) h0[dl_addr[3:0]] <= dl_data;
-		if(dl_addr >= 21'h4000 && dl_addr < 21'h400A) h1[4'(dl_addr - 21'h4000)] <= dl_data;
-		if(dl_addr == 21'h94) r94 <= dl_data;
-		if(dl_addr[20:13] == 0 && dl_addr[12:0] == init_a[12:0]) b8k  <= dl_data;
-		if(dl_addr[20:14] == 0 && dl_addr[13:0] == init_a[13:0]) b16k <= dl_data;
+		size <= {1'b0, dl_addr} + 24'd1;
+		if(dl_addr < 23'd10) h0[dl_addr[3:0]] <= dl_data;
+		if(dl_addr >= 23'h4000 && dl_addr < 23'h400A) h1[4'(dl_addr - 23'h4000)] <= dl_data;
+		if(dl_addr == 23'h94) r94 <= dl_data;
+		if(dl_addr[22:13] == 0 && dl_addr[12:0] == init_a[12:0]) b8k  <= dl_data;
+		if(dl_addr[22:14] == 0 && dl_addr[13:0] == init_a[13:0]) b16k <= dl_data;
 		// the triple ending at the previous byte (openMSX: i < size - 3)
-		if(dl_addr >= 21'd3 && p3 == 8'h32) begin
+		if(dl_addr >= 23'd3 && p3 == 8'h32) begin
 			case({p1, p2})
 				16'h5000, 16'h9000, 16'hB000: n_scc <= n_scc + 16'd1;
 				16'h4000, 16'h8000, 16'hA000: n_kon <= n_kon + 16'd1;
@@ -177,7 +200,7 @@ end
 wire        ab0 = h0[0] == 8'h41 && h0[1] == 8'h42;
 wire        ab1 = h1[0] == 8'h41 && h1[1] == 8'h42 && size >= 22'h4010;
 
-reg  [5:0] guess;
+reg  [6:0] guess;
 reg [15:0] g, best;
 reg  [7:0] c9;
 always @* begin
@@ -212,8 +235,8 @@ always @(posedge clk)
 	if(reset) begin
 		if(force_type == T_SCCP)       mtype <= T_SCCP;     // needs no image
 		else if(size == 0)             mtype <= T_NONE;
-		else if(force_type == 6'd0)    mtype <= guess;
-		else if(force_type > T_ARC)    mtype <= T_NONE;
+		else if(force_type == 7'd0)    mtype <= guess;
+		else if(force_type > T_ROMHUN) mtype <= T_NONE;
 		else                           mtype <= force_type;
 	end
 
@@ -262,8 +285,10 @@ end
 //----------------------------------------------------------------------------
 // Banks
 //----------------------------------------------------------------------------
-wire [8:0] nr8  = 9'(size[21:13]) + ((size[12:0] != 0) ? 9'd1 : 9'd0);     // 8 KB blocks
-wire [7:0] nr16 = 8'(size[21:14]) + ((size[13:0] != 0) ? 8'd1 : 8'd0);     // 16 KB blocks
+// these mappers use at most 2 MB of the image (the flash boards have their own banks)
+wire [21:0] msize = (size > 24'h200000) ? 22'h200000 : size[21:0];
+wire [8:0] nr8  = 9'(msize[21:13]) + ((msize[12:0] != 0) ? 9'd1 : 9'd0);     // 8 KB blocks
+wire [7:0] nr16 = 8'(msize[21:14]) + ((msize[13:0] != 0) ? 8'd1 : 8'd0);     // 16 KB blocks
 
 reg [7:0] bank[8];
 reg [7:0] bvalid;
@@ -304,6 +329,8 @@ reg        gm_sen, gm_wofs;        // Game Master 2: SRAM writable, write offset
 reg  [7:0] gm_srd, gm_soff;        // Game Master 2: page reads SRAM, its 4 KB half
 reg        hn_sen, hn_suben;       // Halnote: SRAM at 0000-3FFF, sub-mapper at 7000-7FFF
 reg  [7:0] hn_sub[2];              // Halnote: 2 KB sub-banks
+
+wire       fb_dac_wr;              // Konami Ultimate Collection: DAC write
 
 reg        reset_d;
 always @(posedge clk) reset_d <= reset;
@@ -561,6 +588,8 @@ always @(posedge clk) begin
 			default: ;
 		endcase
 
+		if(fb_dac_wr) dac <= d;             // Konami Ultimate Collection
+
 		// Super Lode Runner: a write to 0000 in any slot
 		if(mtype == T_SLR && gwr0) set16(2'd2, {8'd0, d});
 
@@ -703,6 +732,99 @@ always @(posedge clk) begin
 end
 
 //----------------------------------------------------------------------------
+// ROM Hunter Mk2: 8 KB ROM and 256 KB RAM (in SDRAM at 1 MB of the slot's
+// space; not saved). Configuration register at 3FFF: bit 1 writes go to RAM
+// in 4000-7FFF and the mapper is off, bits 2/0 mapper (00 ASCII16, 01
+// ASCII8, 11 Konami), bit 3 RAM write-protected and readable in 4000-7FFF.
+//----------------------------------------------------------------------------
+wire       is_rh  = mtype == T_ROMHUN;
+reg  [4:0] rh_bank[4];
+reg  [3:0] rh_cfg;
+wire       rh_in  = a[15:14] == 2'b01 || a[15:14] == 2'b10;
+wire [1:0] rh_pg  = a[14:13] - 2'd2;
+wire       rh_rom = !rh_cfg[3] && a[15:14] == 2'b01;
+wire       rh_w   = is_rh && rh_in && !rh_cfg[3] && (a[15] || rh_cfg[1]);
+wire [22:0] rh_ram = {5'b00100, rh_bank[rh_pg], a[12:0]};
+always @(posedge clk) begin
+	if(reset) begin
+		rh_cfg <= 0;
+		for(int i = 0; i < 4; i++) rh_bank[i] <= 0;
+	end
+	else if(is_rh & sel & wr_s) begin
+		if(a == 16'h3FFF) rh_cfg <= d[3:0];
+		else if(rh_in && !rh_cfg[1])
+			case({rh_cfg[2], rh_cfg[0]})
+				2'b00: if(a[15:13] == 3'd3 && !a[11]) begin
+					rh_bank[{a[12], 1'b0}] <= {d[3:0], 1'b0};
+					rh_bank[{a[12], 1'b1}] <= {d[3:0], 1'b1};
+				end
+				2'b01: if(a[15:13] == 3'd3) rh_bank[a[12:11]] <= d[4:0];
+				2'b11: if(a[15:13] != 3'd2) rh_bank[rh_pg] <= d[4:0];
+				default: ;
+			endcase
+	end
+end
+
+//----------------------------------------------------------------------------
+// Flash cartridges: board logic, flash chip
+//----------------------------------------------------------------------------
+assign     flash = mtype >= T_MFRSCC && mtype <= T_MATRAI;
+wire [3:0] board = flash ? 4'(mtype - T_MFRSCC) + 4'd1 : 4'd0;
+reg  [2:0] chip;
+always @*
+	case(mtype)
+		T_RBSC:                    chip = 3'd1;   // AM29F016D
+		T_MFRP:                    chip = 3'd2;   // M29W800DB
+		T_KUC, T_REPRO1, T_REPRO2: chip = 3'd3;   // M29W640GB
+		T_YAMA:                    chip = 3'd4;   // S29GL064N90TFI04
+		T_A16X:                    chip = 3'd5;   // S29GL064S70TFI040
+		default:                   chip = 3'd0;   // AM29F040B
+	endcase
+
+// Manbow 2: only the last 64 KB can be written; Hamaraja Night: 128 KB at 256 KB
+wire       is_mb    = mtype == T_MANBOW || mtype == T_MANBOW2;
+wire       is_hama  = mtype == T_HAMA;
+wire [7:0] wp       = is_mb ? 8'h7F : is_hama ? 8'hCF : 8'h00;
+assign sav_base   = is_mb ? 23'h070000 : is_hama ? 23'h040000 : 23'd0;
+assign sav_blocks = !flash  ? 15'd0   : is_mb ? 15'd128 : is_hama ? 15'd256 :
+                    chip == 3'd0 ? 15'd1024 : chip == 3'd1 ? 15'd4096 : chip == 3'd2 ? 15'd2048 : 15'd16384;
+
+wire [22:0] fb_addr, fl_raddr;
+wire        fb_fl_rd, fb_fl_wr, fb_reg_rd, fb_scc_rd, fb_scc_wr, fl_array;
+wire  [7:0] fb_reg_q, fl_q;
+wire  [1:0] fb_scc_mode;
+wire  [2:0] fb_scc_vol;
+wire        psg_lat, psg_wr, psg_in, psg2_lat, psg2_wr;
+wire  [8:0] psg_gain, psg2_gain;
+
+flash_board flash_board
+(
+	.clk(clk), .reset(reset), .board(board),
+	.sel(sel), .a(a), .d(d), .wr_s(wr_s), .io_wr_s(io_wr_s),
+	.fl_addr(fb_addr), .fl_rd(fb_fl_rd), .fl_wr(fb_fl_wr), .reg_rd(fb_reg_rd), .reg_q(fb_reg_q),
+	.scc_rd(fb_scc_rd), .scc_wr(fb_scc_wr), .scc_mode(fb_scc_mode), .scc_vol(fb_scc_vol), .dac_wr(fb_dac_wr),
+	.psg_lat(psg_lat), .psg_wr(psg_wr), .psg_in(psg_in), .psg2_lat(psg2_lat), .psg2_wr(psg2_wr),
+	.psg_gain(psg_gain), .psg2_gain(psg2_gain)
+);
+
+wire fb_cell = fb_fl_rd & ~fb_reg_rd & ~fb_scc_rd;      // the read goes to the flash chip
+
+amd_flash #(.CLK_HZ(CLK_HZ)) amd_flash
+(
+	.clk(clk), .reset(reset), .en(flash), .chip(chip), .wp(wp),
+	.addr(fb_addr), .wr(sel & wr_s & fb_fl_wr), .rd(sel & rd_s & fb_cell), .d(d),
+	.array(fl_array), .raddr(fl_raddr), .q(fl_q),
+	.mem_req(fl_req), .mem_we(fl_we), .mem_w16(fl_w16), .mem_addr(fl_maddr), .mem_din(fl_mdin),
+	.mem_ready(fl_ready), .mem_q(fl_mq), .changed(fl_changed),
+	.dl(dl), .img_size(size), .init_busy(fl_busy)
+);
+
+// what the chip gives is decided at the start of the read
+reg  arr_l;
+always @(posedge clk) if(rd_s) arr_l <= fl_array;
+wire fl_arr = rd_s ? fl_array : arr_l;
+
+//----------------------------------------------------------------------------
 // Reads
 //----------------------------------------------------------------------------
 wire sccp   = (mtype == T_SCCP);
@@ -715,24 +837,29 @@ wire pb_st  = mtype == T_PLAYB && a == 16'hBFFF;                    // PlayBall:
 wire fix_rf = mtype == T_RAMFILE && a[15:14] == 2'b01;
 wire fix_xt = mtype == T_MSXTRA  && a[15:13] == 3'd2;
 wire hn_sub_sel = mtype == T_HALNOTE && hn_suben && a[15:12] == 4'h7;
-wire [20:0] hn_sub_off = 21'h80000 + {2'b00, hn_sub[a[11]], 11'd0} + {10'd0, a[10:0]};
+wire [22:0] hn_sub_off = 23'h80000 + {4'b0000, hn_sub[a[11]], 11'd0} + {12'd0, a[10:0]};
 wire fixed  = fix_rf | fix_xt | hn_sub_sel;
-wire [20:0] fix_off = hn_sub_sel ? hn_sub_off : {8'd0, a[12:0]};
+wire [22:0] fix_off = hn_sub_sel ? hn_sub_off : {10'd0, a[12:0]};
 
 assign sram    = s_hit | gm_wo;
-assign rom_off = sccp           ? {4'd0, sp_bank[sp_reg][3:0], a[12:0]} :
-                 (s_hit | gm_wo) ? {6'd0, gm_wo ? {2'b00, gm_wofs, a[11:0]} : s_off} :
+assign rom_off = flash          ? fl_raddr :
+                 is_rh          ? ((rh_rom & ~is_wr) ? {10'd0, a[12:0]} : rh_ram) :
+                 sccp           ? {6'd0, sp_bank[sp_reg][3:0], a[12:0]} :
+                 (s_hit | gm_wo) ? {8'd0, gm_wo ? {2'b00, gm_wofs, a[11:0]} : s_off} :
                  fixed          ? fix_off :
-                                  {bank[a[15:13]], a[12:0]};
-assign rom_rd  = sccp  ? (sel && !in_scc && sp_in) :
+                                  {2'd0, bank[a[15:13]], a[12:0]};
+assign rom_rd  = flash ? (sel && fb_cell && fl_arr) :
+                 is_rh ? (sel && rh_in && (!rh_rom || {1'b0, rom_off} < size)) :
+                 sccp  ? (sel && !in_scc && sp_in) :
                  s_hit ? sel :
                  fixed ? sel && ({1'b0, rom_off} < size) :
                  sel && !in_scc && !xt_ram_sel && !pb_st && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
-assign ram_wr  = sccp ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) : (sel && (s_wr || gm_wo));
+assign ram_wr  = sccp  ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) :
+                 is_rh ? (sel && rh_w) : (sel && (s_wr || gm_wo));
 
 wire [7:0] scc_out;
-assign scc_rd  = sel && (in_scc || xt_ram_sel || pb_st);
-assign scc_q   = xt_ram_sel ? xt_q : pb_st ? 8'hFF : scc_out;
+assign scc_rd  = sel && (in_scc || xt_ram_sel || pb_st || fb_scc_rd || fb_reg_rd || (fb_cell && !fl_arr));
+assign scc_q   = xt_ram_sel ? xt_q : pb_st ? 8'hFF : fb_reg_rd ? fb_reg_q : (fb_cell && !fl_arr) ? fl_q : scc_out;
 
 // data transforms of the image (Dooly, Holy Quran 2)
 function [7:0] hq2_lut(input [7:0] i);
@@ -768,9 +895,11 @@ end
 //----------------------------------------------------------------------------
 wire io_arc  = mtype == T_ARC  && a[7:0] == 8'h7F;
 wire io_kbdm = mtype == T_KBDM && (a[7:0] == 8'h00 || a[7:0] == 8'h20);
-assign io_oe = io_rd && (io_arc || io_kbdm);
+wire [7:0] psg_q;
+assign io_oe = io_rd && (io_arc || io_kbdm || psg_in);
 always @*
-	if(io_arc)                io_q = (arc_cnt == 2'd3) ? 8'hDA : 8'hFF;
+	if(psg_in)                io_q = psg_q;
+	else if(io_arc)                io_q = (arc_cnt == 2'd3) ? 8'hDA : 8'hFF;
 	else if(a[7:0] == 8'h00)  io_q = 8'h00;       // VLM5030 not busy (no speech)
 	else                      io_q = 8'hFF;
 
@@ -784,9 +913,9 @@ scc scc
 	.clk(clk),
 	.reset(reset),
 	.ce(ce_3m58),
-	.mode(!sccp ? 2'd0 : sp_mode[5] ? 2'd2 : 2'd1),
-	.wr(sel & wr_s & in_scc & ~(sccp & (sp_mreg | sp_ram[sp_reg]))),
-	.rd(sel & rd_s & in_scc),
+	.mode(flash ? fb_scc_mode : !sccp ? 2'd0 : sp_mode[5] ? 2'd2 : 2'd1),
+	.wr(sel & wr_s & (flash ? fb_scc_wr : in_scc & ~(sccp & (sp_mreg | sp_ram[sp_reg])))),
+	.rd(sel & rd_s & (in_scc | fb_scc_rd)),
 	.addr(a[7:0]),
 	.din(d),
 	.dout(scc_out),
@@ -794,8 +923,41 @@ scc scc
 );
 
 // 8-bit unsigned DAC (openMSX DACSound8U), at about the level of a PSG channel
-wire has_dac = mtype == T_MAJU || mtype == T_SYNTH;
+wire has_dac = mtype == T_MAJU || mtype == T_SYNTH || mtype == T_KUC;
 wire signed [10:0] dac_sound = has_dac ? {{2{~dac[7]}}, dac[6:0], 2'b00} : 11'sd0;
-assign sound = scc_sound + dac_sound;
+wire signed [14:0] scc_g = 15'(scc_sound) * $signed({1'b0, fb_scc_vol});       // gain in halves
+assign sound = 14'(scc_g >>> 1) + 14'(dac_sound);
+
+// PSGs on the flash cartridges (reads of the I/O ports R14/R15: FF)
+reg  [3:0] psg_reg, psg2_reg;
+wire [7:0] psg_rq;
+wire [11:0] p1a, p1b, p1c, p2a, p2b, p2c;
+assign psg_q = (psg_reg[3:1] == 3'd7) ? 8'hFF : psg_rq;
+always @(posedge clk) begin
+	if(reset) begin psg_reg <= 0; psg2_reg <= 0; end
+	else begin
+		if(psg_lat)  psg_reg  <= d[3:0];
+		if(psg2_lat) psg2_reg <= d[3:0];
+	end
+end
+
+psg psg1
+(
+	.clk(clk), .ce(ce_3m58), .reset(reset), .wr(psg_wr), .addr(psg_reg), .din(d), .dout(psg_rq),
+	.ch_a(p1a), .ch_b(p1b), .ch_c(p1c), .iob(), .step()
+);
+
+psg psg2
+(
+	.clk(clk), .ce(ce_3m58), .reset(reset), .wr(psg2_wr), .addr(psg2_reg), .din(d), .dout(),
+	.ch_a(p2a), .ch_b(p2b), .ch_c(p2c), .iob(), .step()
+);
+
+reg [22:0] pm1, pm2;
+always @(posedge clk) begin
+	pm1 <= (14'(p1a) + 14'(p1b) + 14'(p1c)) * psg_gain;
+	pm2 <= (14'(p2a) + 14'(p2b) + 14'(p2c)) * psg2_gain;
+end
+assign psg_sound = 18'((24'(pm1) + 24'(pm2)) >> 7);
 
 endmodule

@@ -47,6 +47,7 @@ module sdram
 	input      [24:0] addr_b,
 	input             rd_b,
 	input             wr_b,
+	input             w16_b,         // wr_b: din_b to both bytes of the word
 	input       [7:0] din_b,
 	output reg        ready_b,
 
@@ -98,9 +99,13 @@ reg        a0;
 reg        p_rd_b = 0, p_wr_b = 0;
 reg [24:0] p_addr_b;
 reg  [7:0] p_din_b;
+reg        p_w16_b, cur_w16;
 reg [24:0] cur_addr;
 reg  [7:0] cur_din;
 reg        cur_wr, cur_b;
+
+wire       m_l = cur_addr[0] & ~(cur_wr & cur_w16);       // byte masks
+wire       m_h = ~cur_addr[0] & ~(cur_wr & cur_w16);
 
 assign busy = (state != S_IDLE) | p_rd | p_wr;
 
@@ -115,6 +120,7 @@ always @(posedge clk) begin
 		p_wr_b   <= wr_b;
 		p_addr_b <= addr_b;
 		p_din_b  <= din_b;
+		p_w16_b  <= w16_b;
 	end
 
 	if(rd | wr) begin
@@ -164,6 +170,7 @@ always @(posedge clk) begin
 				cur_din  <= (rd | wr) ? din  : p_din;
 				cur_wr   <= (rd | wr) ? wr   : p_wr;
 				cur_b    <= 0;
+				cur_w16  <= 0;
 				p_rd     <= 0;
 				p_wr     <= 0;
 				state    <= S_RW;
@@ -176,15 +183,16 @@ always @(posedge clk) begin
 				cur_din  <= (rd_b | wr_b) ? din_b  : p_din_b;
 				cur_wr   <= (rd_b | wr_b) ? wr_b   : p_wr_b;
 				cur_b    <= 1;
+				cur_w16  <= (rd_b | wr_b) ? w16_b : p_w16_b;
 				p_rd_b   <= 0;
 				p_wr_b   <= 0;
 				state    <= S_RW;
 			end
 
 		S_RW: begin
-			SDRAM_A    <= {~cur_addr[0], cur_addr[0], 2'b10, cur_addr[9:1]};   // A12/A11: DQMH/DQML, A10: auto-precharge
-			SDRAM_DQML <= cur_addr[0];
-			SDRAM_DQMH <= ~cur_addr[0];
+			SDRAM_A    <= {m_h, m_l, 2'b10, cur_addr[9:1]};   // A12/A11: DQMH/DQML, A10: auto-precharge
+			SDRAM_DQML <= m_l;
+			SDRAM_DQMH <= m_h;
 			a0         <= cur_addr[0];
 			if(cur_wr) begin
 				cmd         <= CMD_WRITE;

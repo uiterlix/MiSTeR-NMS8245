@@ -19,7 +19,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
-| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | the ROM cartridge types of openMSX (61, see below), with SRAM, SCC and DAC sound; auto-detected or chosen in the OSD; Konami Sound Cartridge (SCC+) |
+| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | the cartridge types of openMSX (74, see below), with SRAM, flash, SCC, PSG and DAC; auto-detected or chosen in the OSD; Konami Sound Cartridge (SCC+) |
 | Mouse | `rtl/mouse.sv` | MSX mouse protocol like openMSX, from the MiSTer's USB/PS2 mouse, on port 1 or 2 (OSD) |
 | Cassette | `rtl/cas_player.sv` | .CAS images played like openMSX (see below) |
 | Printer | | not connected (reads BUSY) |
@@ -318,7 +318,7 @@ the disk turn slightly slower).
 
 Load a ROM image with *Load Cartridge 1/2* in the OSD (the machine is held in
 reset while it loads, as if switched off to insert it). The images go to
-SDRAM (2 MB per slot), so an SDRAM module is needed. The mapper follows the
+SDRAM (8 MB per slot), so an SDRAM module is needed. The mapper follows the
 OSD choice, or on *Auto* is guessed while loading the way openMSX does
 without its software database:
 
@@ -359,10 +359,39 @@ same name:
   games run without speech here. Keyboard Master's port 00h reads "not busy".
 
 Not in the list: the types openMSX uses for machine-internal ROMs (Panasonic,
-National, FS-A1FM, Mitsubishi ML-TS2, DRAM), ColecoVision (not MSX), and the
-flash cartridges (MegaFlashROM SCC/SCC+ SD, Manbow 2 family, Repro
-Cartridge, Yamanooto, Konami Ultimate Collection, ROM Hunter Mk2,
-ASCII16X, Matra INK), which need a flash chip with saved contents.
+National, FS-A1FM, Mitsubishi ML-TS2, DRAM), ColecoVision (not MSX), and
+MegaFlashROM SCC+ SD (its SD card interface and memory mapper are missing
+here).
+
+**Flash cartridges.** The flash chip is a module of its own
+(`rtl/cart/amd_flash.sv`, after openMSX `AmdFlash.cc`): the command
+sequences, autoselect IDs, CFI table, status bits, suspend, write buffer and
+the program and erase times of the AM29F040B, AM29F016D, M29W800DB,
+M29W640GB, S29GL064N and S29GL064S. The boards around it are in
+`rtl/cart/flash_board.sv`:
+
+| OSD type | flash | also on the board |
+|---|---|---|
+| *MegaFlashROM SCC* | 512 KB | SCC |
+| *Manbow 2*, *Manbow 2 (v2)* | 512 KB, the last 64 KB writable | SCC; v2: PSG at 10h |
+| *Hamaraja Night* | 512 KB, 128 KB writable | SCC, PSG |
+| *RBSC 2MB Flash* | 2 MB | |
+| *MegaFlashROM SCC+* | 1 MB | SCC-I, PSG, five mapper modes, subslots |
+| *Konami Ultimate* (Collection) | 8 MB | SCC-I, DAC |
+| *Repro Cart V1*, *V2* | 8 MB | SCC-I, PSG; V2: second PSG, volume control, four mapper modes |
+| *Yamanooto* | 8 MB | SCC-I (mono here), PSG |
+| *ASCII16-X* | 8 MB | |
+| *Matra INK* | 512 KB | |
+| *ROM Hunter Mk2* | none: 256 KB RAM, not saved | |
+
+Choose the type in the OSD, then reset. The image may be smaller than the
+chip; the rest is blank (FFh). What a program writes to the flash goes to the
+cartridge's .sav file like SRAM does (*Save SRAM*, *Autosave SRAM*). The file
+is the writable part of the chip from its start, cut off after the last
+changed block, and replaces that part of the image at the next load, so
+delete it when you replace the ROM file by another one of the same name.
+Later saves only write changed blocks. Wait for a save to finish before you
+load another cartridge: the first save of a large flash can take a while.
 
 **Battery-backed SRAM.** Mapper types *ASCII8 8K SRAM*, *ASCII8 2K SRAM*,
 *ASCII8 32K SRAM*, *Koei 8K/32K SRAM*, *Wizardry*, *ASCII16 2K SRAM* and *ASCII16 8K SRAM*

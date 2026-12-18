@@ -196,9 +196,9 @@ localparam CONF_STR = {
 	"S1,DSK,Mount Drive A:;",
 	"-;",
 	"FS2,ROMMX1MX2,Load Cartridge 1;",
-	"O[19:14],Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc;",
+	"O[20:14],Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2;",
 	"FS3,ROMMX1MX2,Load Cartridge 2;",
-	"O[30:25],Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc;",
+	"O[31:25],Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2;",
 	"D0R[22],Save SRAM;",
 	"D0R[23],Reload SRAM;",
 	"D0O[24],Autosave SRAM,On,Off;",
@@ -309,7 +309,7 @@ wire rom_wr       = rom_download && ioctl_wr && (ioctl_addr[26:16] == 0);
 reg rom_loaded = 0;
 always @(posedge clk_sys) if(rom_download) rom_loaded <= 1;
 
-// Index 2 / 3 = cartridge 1 / 2 (into SDRAM, 2 MB each); the machine is
+// Index 2 / 3 = cartridge 1 / 2 (into SDRAM, 8 MB each); the machine is
 // held in reset while loading, like switching the power off to insert one.
 // Index 4 = cassette (.CAS, into SDRAM): no reset, like inserting a tape.
 wire cart_download = ioctl_download && (ioctl_index[5:0] == 6'd2 || ioctl_index[5:0] == 6'd3);
@@ -446,12 +446,12 @@ nms8245_core core
 
 	.cart_dl(cart_download | cas_download),
 	.cart_dl_slot(cas_download ? 2'd2 : {1'b0, ioctl_index[5:0] == 6'd3}),
-	.cart_dl_wr(ioctl_wr && ioctl_addr[26:21] == 0),
-	.cart_dl_addr(ioctl_addr[20:0]),
+	.cart_dl_wr(ioctl_wr && ioctl_addr[26:23] == 0 && (~cas_download || ioctl_addr[22:21] == 0)),
+	.cart_dl_addr(ioctl_addr[22:0]),
 	.cart_dl_data(ioctl_dout),
 	.cart_dl_wait(cart_dl_wait),
-	.cart1_type(status[19:14]),
-	.cart2_type(status[30:25]),
+	.cart1_type(status[20:14]),
+	.cart2_type(status[31:25]),
 	.cas_rewind(status[10]),
 	.cas_active(cas_active),
 
