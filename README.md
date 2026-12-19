@@ -19,7 +19,7 @@ generic or "enhanced" MSX. Behaviour is checked against
 | RP5C01 RTC | `rtl/rp5c01.sv` | done: time keeping after openMSX, set from the MiSTer clock at power-up; settings memory not saved yet |
 | WD2793 + 3.5" DS drive | `rtl/fdc/` | done: openMSX timing, .dsk images read/write (see below) |
 | Keyboard (international) | `rtl/keyboard.sv` | done, with key ghosting (SHIFT/GRAPH/CODE protected) |
-| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | the cartridge types of openMSX (74, see below), with SRAM, flash, SCC, PSG and DAC; auto-detected or chosen in the OSD; Konami Sound Cartridge (SCC+) |
+| Cartridge slots 1 and 2 | `rtl/cart/`, `rtl/sdram.sv` | the cartridge types of openMSX (75, see below), with SRAM, flash, SCC, PSG and DAC; auto-detected or chosen in the OSD; Konami Sound Cartridge (SCC+) |
 | Mouse | `rtl/mouse.sv` | MSX mouse protocol like openMSX, from the MiSTer's USB/PS2 mouse, on port 1 or 2 (OSD) |
 | Cassette | `rtl/cas_player.sv` | .CAS images played like openMSX (see below) |
 | Printer | | not connected (reads BUSY) |
@@ -359,9 +359,7 @@ same name:
   games run without speech here. Keyboard Master's port 00h reads "not busy".
 
 Not in the list: the types openMSX uses for machine-internal ROMs (Panasonic,
-National, FS-A1FM, Mitsubishi ML-TS2, DRAM), ColecoVision (not MSX), and
-MegaFlashROM SCC+ SD (its SD card interface and memory mapper are missing
-here).
+National, FS-A1FM, Mitsubishi ML-TS2, DRAM) and ColecoVision (not MSX).
 
 **Flash cartridges.** The flash chip is a module of its own
 (`rtl/cart/amd_flash.sv`, after openMSX `AmdFlash.cc`): the command
@@ -382,6 +380,7 @@ M29W640GB, S29GL064N and S29GL064S. The boards around it are in
 | *Yamanooto* | 8 MB | SCC-I (mono here), PSG |
 | *ASCII16-X* | 8 MB | |
 | *Matra INK* | 512 KB | |
+| *MegaFlash SCC+ SD* (MegaFlashROM SCC+ SD) | 8 MB | SCC-I, PSG, 512 KB memory mapper, two SD slots, subslots |
 | *ROM Hunter Mk2* | none: 256 KB RAM, not saved | |
 
 Choose the type in the OSD, then reset. The image may be smaller than the
@@ -392,6 +391,25 @@ changed block, and replaces that part of the image at the next load, so
 delete it when you replace the ROM file by another one of the same name.
 Later saves only write changed blocks. Wait for a save to finish before you
 load another cartridge: the first save of a large flash can take a while.
+
+**SD cards (MegaFlashROM SCC+ SD).** The cartridge has two SD card slots and
+runs Nextor, which uses FAT12/FAT16 partitions. Its flash content is needed:
+a dump of your own cartridge, or an image built from a Nextor 2.1 release
+(file `Nextor-2.1.x.MegaFlashSDSCC.2-slots.ROM` of
+https://github.com/Konamiman/Nextor/releases):
+
+    python3 tools/mkmfrsd.py Nextor-2.1.4.MegaFlashSDSCC.2-slots.ROM mfrsd.rom
+    python3 tools/mksdimg.py card.vhd 512 files...      # an SD card image
+
+Load `mfrsd.rom` as cartridge 1 with the mapper type *MegaFlash SCC+ SD*,
+choose the image with *Mount SD Card 1* (it stays mounted the next time) and
+reset. Nextor takes over from the built-in disk ROM; the floppy drive keeps
+working. Without the owner's dump there is no recovery menu.
+
+`rtl/cart/sd_card.sv` is an SDHC card in SPI mode, after the SD
+specification. The cartridge's SD port returns the byte of the previous
+access; that is inferred from its driver, not measured. With this cartridge
+in both slots, the one in slot 1 has the cards.
 
 **Battery-backed SRAM.** Mapper types *ASCII8 8K SRAM*, *ASCII8 2K SRAM*,
 *ASCII8 32K SRAM*, *Koei 8K/32K SRAM*, *Wizardry*, *ASCII16 2K SRAM* and *ASCII16 8K SRAM*

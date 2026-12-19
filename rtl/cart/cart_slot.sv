@@ -117,7 +117,16 @@ module cart_slot #(parameter CLK_HZ = 21328125)
 	output      [7:0] fl_mdin,
 	input             fl_ready,
 	input       [7:0] fl_mq,
-	output            fl_changed
+	output            fl_changed,
+
+	// MegaFlashROM SCC+ SD
+	output            xram,           // rom_rd / ram_wr are for its memory mapper (rom_off[18:0])
+	output            has_mmc,        // the cartridge has SD slots
+	output            mmc_x,          // SPI byte
+	output            mmc_sel,        // SD slot
+	output            mmc_cs_n,
+	output      [7:0] mmc_d,
+	input       [7:0] mmc_q
 );
 
 // Types; the codes are the OSD order (0 = auto)
@@ -139,7 +148,8 @@ localparam [6:0]
 	T_MFRSCC  = 62, T_MANBOW  = 63, T_MANBOW2 = 64, T_HAMA    = 65, T_RBSC    = 66,
 	T_MFRP    = 67, T_KUC     = 68, T_REPRO1  = 69, T_REPRO2  = 70, T_YAMA    = 71,
 	T_A16X    = 72, T_MATRAI  = 73,
-	T_ROMHUN  = 74, T_NONE    = 127;
+	T_ROMHUN  = 74,
+	T_MFRSD   = 75, T_NONE    = 127;
 
 //----------------------------------------------------------------------------
 // Download: size, header bytes, mapper register write counts
@@ -236,7 +246,7 @@ always @(posedge clk)
 		if(force_type == T_SCCP)       mtype <= T_SCCP;     // needs no image
 		else if(size == 0)             mtype <= T_NONE;
 		else if(force_type == 7'd0)    mtype <= guess;
-		else if(force_type > T_ROMHUN) mtype <= T_NONE;
+		else if(force_type > T_MFRSD) mtype <= T_NONE;
 		else                           mtype <= force_type;
 	end
 
@@ -768,14 +778,16 @@ end
 //----------------------------------------------------------------------------
 // Flash cartridges: board logic, flash chip
 //----------------------------------------------------------------------------
-assign     flash = mtype >= T_MFRSCC && mtype <= T_MATRAI;
-wire [3:0] board = flash ? 4'(mtype - T_MFRSCC) + 4'd1 : 4'd0;
+assign     has_mmc = mtype == T_MFRSD;
+assign     flash = (mtype >= T_MFRSCC && mtype <= T_MATRAI) || has_mmc;
+wire [3:0] board = has_mmc ? 4'd13 : flash ? 4'(mtype - T_MFRSCC) + 4'd1 : 4'd0;
 reg  [2:0] chip;
 always @*
 	case(mtype)
 		T_RBSC:                    chip = 3'd1;   // AM29F016D
 		T_MFRP:                    chip = 3'd2;   // M29W800DB
-		T_KUC, T_REPRO1, T_REPRO2: chip = 3'd3;   // M29W640GB
+		T_KUC, T_REPRO1, T_REPRO2,
+		T_MFRSD:                   chip = 3'd3;   // M29W640GB
 		T_YAMA:                    chip = 3'd4;   // S29GL064N90TFI04
 		T_A16X:                    chip = 3'd5;   // S29GL064S70TFI040
 		default:                   chip = 3'd0;   // AM29F040B
@@ -796,22 +808,26 @@ wire  [1:0] fb_scc_mode;
 wire  [2:0] fb_scc_vol;
 wire        psg_lat, psg_wr, psg_in, psg2_lat, psg2_wr;
 wire  [8:0] psg_gain, psg2_gain;
+wire        wp_pin, fb_ram;
+wire [18:0] fb_ram_a;
 
 flash_board flash_board
 (
 	.clk(clk), .reset(reset), .board(board),
-	.sel(sel), .a(a), .d(d), .wr_s(wr_s), .io_wr_s(io_wr_s),
+	.sel(sel), .a(a), .d(d), .wr_s(wr_s), .rd_s(rd_s), .io_wr_s(io_wr_s),
 	.fl_addr(fb_addr), .fl_rd(fb_fl_rd), .fl_wr(fb_fl_wr), .reg_rd(fb_reg_rd), .reg_q(fb_reg_q),
 	.scc_rd(fb_scc_rd), .scc_wr(fb_scc_wr), .scc_mode(fb_scc_mode), .scc_vol(fb_scc_vol), .dac_wr(fb_dac_wr),
 	.psg_lat(psg_lat), .psg_wr(psg_wr), .psg_in(psg_in), .psg2_lat(psg2_lat), .psg2_wr(psg2_wr),
-	.psg_gain(psg_gain), .psg2_gain(psg2_gain)
+	.psg_gain(psg_gain), .psg2_gain(psg2_gain),
+	.wp_pin(wp_pin), .ram(fb_ram), .ram_a(fb_ram_a),
+	.sd_x(mmc_x), .sd_card(mmc_sel), .sd_cs_n(mmc_cs_n), .sd_d(mmc_d), .sd_q(mmc_q)
 );
 
 wire fb_cell = fb_fl_rd & ~fb_reg_rd & ~fb_scc_rd;      // the read goes to the flash chip
 
 amd_flash #(.CLK_HZ(CLK_HZ)) amd_flash
 (
-	.clk(clk), .reset(reset), .en(flash), .chip(chip), .wp(wp),
+	.clk(clk), .reset(reset), .en(flash), .chip(chip), .wp(wp), .wp_pin(wp_pin),
 	.addr(fb_addr), .wr(sel & wr_s & fb_fl_wr), .rd(sel & rd_s & fb_cell), .d(d),
 	.array(fl_array), .raddr(fl_raddr), .q(fl_q),
 	.mem_req(fl_req), .mem_we(fl_we), .mem_w16(fl_w16), .mem_addr(fl_maddr), .mem_din(fl_mdin),
@@ -842,19 +858,23 @@ wire fixed  = fix_rf | fix_xt | hn_sub_sel;
 wire [22:0] fix_off = hn_sub_sel ? hn_sub_off : {10'd0, a[12:0]};
 
 assign sram    = s_hit | gm_wo;
-assign rom_off = flash          ? fl_raddr :
+assign xram    = fb_ram;
+assign rom_off = fb_ram         ? {4'd0, fb_ram_a} :
+                 flash          ? fl_raddr :
                  is_rh          ? ((rh_rom & ~is_wr) ? {10'd0, a[12:0]} : rh_ram) :
                  sccp           ? {6'd0, sp_bank[sp_reg][3:0], a[12:0]} :
                  (s_hit | gm_wo) ? {8'd0, gm_wo ? {2'b00, gm_wofs, a[11:0]} : s_off} :
                  fixed          ? fix_off :
                                   {2'd0, bank[a[15:13]], a[12:0]};
-assign rom_rd  = flash ? (sel && fb_cell && fl_arr) :
+assign rom_rd  = fb_ram ? sel :
+                 flash ? (sel && fb_cell && fl_arr) :
                  is_rh ? (sel && rh_in && (!rh_rom || {1'b0, rom_off} < size)) :
                  sccp  ? (sel && !in_scc && sp_in) :
                  s_hit ? sel :
                  fixed ? sel && ({1'b0, rom_off} < size) :
                  sel && !in_scc && !xt_ram_sel && !pb_st && bvalid[a[15:13]] && ({1'b0, rom_off} < size);
-assign ram_wr  = sccp  ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) :
+assign ram_wr  = fb_ram ? sel :
+                 sccp  ? (sel && sp_in && !sp_mreg && sp_ram[sp_reg]) :
                  is_rh ? (sel && rh_w) : (sel && (s_wr || gm_wo));
 
 wire [7:0] scc_out;

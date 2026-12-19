@@ -194,11 +194,13 @@ localparam CONF_STR = {
 	"MSX-PHILIPS-NMS8245;;",
 	"F1,ROMBIN,Load System ROM;",
 	"S1,DSK,Mount Drive A:;",
+	"SC2,VHDIMGDSK,Mount SD Card 1;",
+	"SC3,VHDIMGDSK,Mount SD Card 2;",
 	"-;",
 	"FS2,ROMMX1MX2,Load Cartridge 1;",
-	"O[20:14],Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2;",
+	"O[20:14],Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2,MegaFlash SCC+ SD;",
 	"FS3,ROMMX1MX2,Load Cartridge 2;",
-	"O[31:25],Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2;",
+	"O[31:25],Cartridge 2 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2,MegaFlash SCC+ SD;",
 	"D0R[22],Save SRAM;",
 	"D0R[23],Reload SRAM;",
 	"D0O[24],Autosave SRAM,On,Off;",
@@ -244,15 +246,17 @@ wire [15:0] joy_A, joy_B;
 wire [64:0] rtc;
 wire [24:0] ps2_mouse;
 
-wire  [1:0] img_mounted;
+wire  [3:0] img_mounted;
 wire        img_readonly;
 wire [63:0] img_size;
-wire [31:0] sd_lba[2];
-wire  [5:0] sd_blk_cnt[2];
-wire  [1:0] sd_rd, sd_wr, sd_ack;
+wire [31:0] sd_lba[4];
+wire  [5:0] sd_blk_cnt[4];
+wire  [3:0] sd_rd, sd_wr, sd_ack;
+assign sd_blk_cnt[2] = 0;
+assign sd_blk_cnt[3] = 0;
 wire [13:0] sd_buff_addr;
 wire  [7:0] sd_buff_dout;
-wire  [7:0] sd_buff_din[2];
+wire  [7:0] sd_buff_din[4];
 wire        sd_buff_wr;
 
 wire        ioctl_download;
@@ -262,7 +266,7 @@ wire [26:0] ioctl_addr;
 wire  [7:0] ioctl_dout;
 wire        cart_dl_wait;
 
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(2)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -429,6 +433,22 @@ nms8245_core core
 	.sav_wr(sd_wr[0]),
 	.sav_ack(sd_ack[0]),
 	.sav_buff_din(sd_buff_din[0]),
+
+	.mmc1_mounted(img_mounted[2]),      // SD card 1: block device 2
+	.mmc1_readonly(img_readonly),
+	.mmc1_lba(sd_lba[2]),
+	.mmc1_rd(sd_rd[2]),
+	.mmc1_wr(sd_wr[2]),
+	.mmc1_ack(sd_ack[2]),
+	.mmc1_buff_din(sd_buff_din[2]),
+
+	.mmc2_mounted(img_mounted[3]),      // SD card 2: block device 3
+	.mmc2_readonly(img_readonly),
+	.mmc2_lba(sd_lba[3]),
+	.mmc2_rd(sd_rd[3]),
+	.mmc2_wr(sd_wr[3]),
+	.mmc2_ack(sd_ack[3]),
+	.mmc2_buff_din(sd_buff_din[3]),
 
 	.ce_pix(ce_pix_sys),
 	.vga_r(r),

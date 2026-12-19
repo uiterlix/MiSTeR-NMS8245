@@ -125,6 +125,24 @@ module nms8245_core #(
 	output        sav_wr,
 	input         sav_ack,
 	output  [7:0] sav_buff_din,
+
+	// SD cards of a MegaFlashROM SCC+ SD (hps_io block devices 2 and 3, one
+	// block at a time); img_size and sd_buff_* are shared with the disk
+	input         mmc1_mounted,
+	input         mmc1_readonly,
+	output [31:0] mmc1_lba,
+	output        mmc1_rd,
+	output        mmc1_wr,
+	input         mmc1_ack,
+	output  [7:0] mmc1_buff_din,
+	input         mmc2_mounted,
+	input         mmc2_readonly,
+	output [31:0] mmc2_lba,
+	output        mmc2_rd,
+	output        mmc2_wr,
+	input         mmc2_ack,
+	output  [7:0] mmc2_buff_din,
+
 	input         cas_rewind,
 	output        cas_active,      // tape moving
 
@@ -454,6 +472,8 @@ wire [22:0] c1_sbase, c2_sbase, f1_addr, f2_addr;
 wire [14:0] c1_fblk, c2_fblk;
 wire  [7:0] f1_din, f2_din;
 wire        f1_ready, f2_ready;
+wire        c1_xram, c2_xram, c1_mmc, c2_mmc, c1_mx, c2_mx, c1_ms, c2_ms, c1_mcs, c2_mcs;
+wire  [7:0] c1_md, c2_md, mmc_q;
 wire  [7:0] sdr_q;
 
 cart_slot #(.CLK_HZ(CLK_HZ)) cart1
@@ -503,7 +523,14 @@ cart_slot #(.CLK_HZ(CLK_HZ)) cart1
 	.fl_mdin(f1_din),
 	.fl_ready(f1_ready),
 	.fl_mq(sdr_q),
-	.fl_changed(f1_chg)
+	.fl_changed(f1_chg),
+	.xram(c1_xram),
+	.has_mmc(c1_mmc),
+	.mmc_x(c1_mx),
+	.mmc_sel(c1_ms),
+	.mmc_cs_n(c1_mcs),
+	.mmc_d(c1_md),
+	.mmc_q(mmc_q)
 );
 
 cart_slot #(.CLK_HZ(CLK_HZ)) cart2
@@ -553,7 +580,64 @@ cart_slot #(.CLK_HZ(CLK_HZ)) cart2
 	.fl_mdin(f2_din),
 	.fl_ready(f2_ready),
 	.fl_mq(sdr_q),
-	.fl_changed(f2_chg)
+	.fl_changed(f2_chg),
+	.xram(c2_xram),
+	.has_mmc(c2_mmc),
+	.mmc_x(c2_mx),
+	.mmc_sel(c2_ms),
+	.mmc_cs_n(c2_mcs),
+	.mmc_d(c2_md),
+	.mmc_q(c1_mmc ? 8'hFF : mmc_q)
+);
+
+//----------------------------------------------------------------------------
+// SD cards: in the MegaFlashROM SCC+ SD (with one in both slots, that of slot 1)
+//----------------------------------------------------------------------------
+wire       m_x  = c1_mmc ? c1_mx  : c2_mx;
+wire       m_s  = c1_mmc ? c1_ms  : c2_ms;
+wire       m_cs = c1_mmc ? c1_mcs : c2_mcs;
+wire [7:0] m_d  = c1_mmc ? c1_md  : c2_md;
+wire [7:0] mmc1_q, mmc2_q;
+assign     mmc_q = m_s ? mmc2_q : mmc1_q;
+
+sd_card sd_card1
+(
+	.clk(clk),
+	.xfer(m_x & (m_s == 1'b0)),
+	.cs_n(m_cs),
+	.din(m_d),
+	.dout(mmc1_q),
+	.mounted(mmc1_mounted),
+	.readonly(mmc1_readonly),
+	.img_size(img_size),
+	.sd_lba(mmc1_lba),
+	.sd_rd(mmc1_rd),
+	.sd_wr(mmc1_wr),
+	.sd_ack(mmc1_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_wr(sd_buff_wr),
+	.sd_buff_din(mmc1_buff_din)
+);
+
+sd_card sd_card2
+(
+	.clk(clk),
+	.xfer(m_x & (m_s == 1'b1)),
+	.cs_n(m_cs),
+	.din(m_d),
+	.dout(mmc2_q),
+	.mounted(mmc2_mounted),
+	.readonly(mmc2_readonly),
+	.img_size(img_size),
+	.sd_lba(mmc2_lba),
+	.sd_rd(mmc2_rd),
+	.sd_wr(mmc2_wr),
+	.sd_ack(mmc2_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_wr(sd_buff_wr),
+	.sd_buff_din(mmc2_buff_din)
 );
 
 //----------------------------------------------------------------------------
@@ -634,9 +718,11 @@ assign f2_ready = sdr_ready_b & (b_own == 2'd3);
 //----------------------------------------------------------------------------
 // Cartridge SRAM: in SDRAM at 6 MB (slot 1) and 7 MB (slot 2), at most 32 KB.
 // Cartridge images, which are also the cells of flash cartridges: at 8 MB
-// (slot 1) and 16 MB (slot 2).
+// (slot 1) and 16 MB (slot 2). Memory mapper of the MegaFlashROM SCC+ SD,
+// 512 KB: at 0 (slot 1) and 512 KB (slot 2).
 //----------------------------------------------------------------------------
 wire c_sram = sel_cart2 ? c2_sram : c1_sram;
+wire c_xram = sel_cart2 ? c2_xram : c1_xram;
 wire sv_busy;
 
 sram_save sram_save
@@ -686,6 +772,7 @@ sdram sdram
 	      (cart_dl & ~cas_dl) ? {cart_dl_slot[0], ~cart_dl_slot[0], cart_dl_addr} :
 	      sel_sysrom ? {9'b0_0110_1000, rom_a} :
 	      c_sram ? {4'b0011, sel_cart2, 5'd0, sel_cart2 ? c2_off[14:0] : c1_off[14:0]} :
+	      c_xram ? {5'd0, sel_cart2, sel_cart2 ? c2_off[18:0] : c1_off[18:0]} :
 	               {sel_cart2, ~sel_cart2, sel_cart2 ? c2_off : c1_off}),
 	.rd(~rom_dl & ~(cart_dl & ~cas_dl) & a_rd),
 	.wr(rom_dl ? rom_wr : (cart_dl & ~cas_dl) ? cart_dl_wr : cart_wr),

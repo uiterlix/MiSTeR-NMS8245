@@ -20,6 +20,8 @@
 //           is up at frame 592, the disk ROM waits for its timeout)
 // --disk    .dsk image in drive A (inserted before reset)
 // --disk-out write the image back here at the end (writes are kept in memory)
+// --sd1, --sd2  SD card images of a MegaFlashROM SCC+ SD (cartridge type 75)
+// --sd1-out write the image of card 1 back here at the end
 // --cart1, --cart2  ROM image in cartridge slot 1 / 2 (loaded into SDRAM)
 // --cas     .CAS image in the cassette player (loaded before reset)
 // --cart1-type, --cart2-type  mapper: 0 auto (default), 1 plain, 2 ASCII8,
@@ -101,7 +103,7 @@ static bool load_cart(int slot, const std::string& path, int type) {
     if (!f) { perror(path.c_str()); return false; }
     std::vector<uint8_t> v;
     int c;
-    while ((c = fgetc(f)) != EOF && v.size() < (2u << 20)) v.push_back((uint8_t)c);
+    while ((c = fgetc(f)) != EOF && v.size() < (8u << 20)) v.push_back((uint8_t)c);
     fclose(f);
     if (slot == 1) top->cart1_type = type; else if (slot == 2) top->cart2_type = type;
     top->cart_dl = 1; top->cart_dl_slot = slot - 1;
@@ -147,7 +149,7 @@ int main(int argc, char** argv) {
 
     std::string rom_path, out_dir = "frames", trace_path, marks_path, psg_path, type_text;
     int type_at = 640;
-    std::string disk_path, disk_out, cart_path[2], cas_path;
+    std::string sd1_path, sd2_path, sd1_out, disk_path, disk_out, cart_path[2], cas_path;
     int cart_type[2] = {0, 0};
     int frames = 300, every = 25;
     long settle = 0;
@@ -175,6 +177,9 @@ int main(int argc, char** argv) {
         else if (a == "--cart1") cart_path[0] = next();
         else if (a == "--cart2") cart_path[1] = next();
         else if (a == "--cart1-type") cart_type[0] = atoi(next().c_str());
+        else if (a == "--sd1") sd1_path = next();
+        else if (a == "--sd2") sd2_path = next();
+        else if (a == "--sd1-out") sd1_out = next();
         else if (a == "--cas") cas_path = next();
         else if (a == "--cart2-type") cart_type[1] = atoi(next().c_str());
         else if (a == "--settle") settle = atol(next().c_str());   // extra clocks in reset after the ROM load
@@ -207,6 +212,11 @@ int main(int argc, char** argv) {
         if (!sd.load(disk_path)) { perror(disk_path.c_str()); return 2; }
         sd.mount();
     }
+    SdImage<Vsim_system, Mmc1Port> mmc1;
+    SdImage<Vsim_system, Mmc2Port> mmc2;
+    mmc1.clear_shared = mmc2.clear_shared = false;
+    if (!sd1_path.empty() && !mmc1.load(sd1_path)) { perror(sd1_path.c_str()); return 2; }
+    if (!sd2_path.empty() && !mmc2.load(sd2_path)) { perror(sd2_path.c_str()); return 2; }
     // the system ROM goes to SDRAM like an hps_io download: one byte, then wait
     top->rom_dl = 1;
     for (uint32_t i = 0; i < 65536; i++) {
@@ -226,6 +236,9 @@ int main(int argc, char** argv) {
     }
     if (!cas_path.empty() && !load_cart(3, cas_path, 0)) return 2;
     for (int i = 0; i < 200; i++) tick();
+    while (top->sav_busy) tick();                       // a flash chip is filled
+    if (!sd1_path.empty()) { mmc1.mount(); for (int i = 0; i < 10; i++) { tick(); mmc1.step(top); } }
+    if (!sd2_path.empty()) { mmc2.mount(); for (int i = 0; i < 10; i++) { tick(); mmc2.step(top); } }
     top->rtc[2] = 1;
     top->reset = 0;
 
@@ -248,6 +261,8 @@ int main(int argc, char** argv) {
     while (frame < frames) {
         tick();
         sd.step(top);
+        if (!sd1_path.empty()) mmc1.step(top);
+        if (!sd2_path.empty()) mmc2.step(top);
         if (psg && psg_on && top->dbg_psg_step) {
             uint16_t v[3] = { top->dbg_psg_a, top->dbg_psg_b, top->dbg_psg_c };
             fwrite(v, 2, 3, psg);
@@ -358,6 +373,9 @@ int main(int argc, char** argv) {
     if (!disk_path.empty())
         printf("disk: %llu track reads, %llu sector writes\n", (unsigned long long)sd.reads, (unsigned long long)sd.writes);
     if (sdr.errors) printf("SDRAM: %llu protocol errors\n", (unsigned long long)sdr.errors);
+    if (!sd1_path.empty())
+        printf("SD card 1: %llu sector reads, %llu writes\n", (unsigned long long)mmc1.reads, (unsigned long long)mmc1.writes);
+    if (!sd1_out.empty() && !mmc1.save(sd1_out)) perror(sd1_out.c_str());
     if (!disk_out.empty() && !sd.save(disk_out)) perror(disk_out.c_str());
     if (trace) fclose(trace);
     if (marks) fclose(marks);

@@ -32,6 +32,7 @@ module amd_flash #(parameter CLK_HZ = 21328125)
 	input             en,             // the cartridge has this chip
 	input       [2:0] chip,
 	input       [7:0] wp,             // write-protected 64 KB sectors (AM29F040B)
+	input             wp_pin,         // Vpp/WP# pin low: the first two sectors are protected (M29W640GB)
 
 	// bus
 	input      [22:0] addr,
@@ -116,7 +117,8 @@ wire        m5  = ca[10:0] == 11'h555;
 wire        m2  = ca[10:0] == 11'h2AA;
 wire  [2:0] sml = big ? ad[15:13] : ad[15] ? 3'd3 : ad[14] ? {1'b0, ad[13], ~ad[13]} : 3'd0;
 wire  [7:0] sec = (boot && ad[22:16] == 0) ? {5'd0, sml} : 8'd8 + {1'b0, ad[22:16]};
-wire        prot = !boot && sec[7:3] == 5'd1 && wp[sec[2:0]];
+wire        pin2 = wp_pin && chip == C_W640;
+wire        prot = (!boot && sec[7:3] == 5'd1 && wp[sec[2:0]]) || (pin2 && sec[7:1] == 0);
 
 reg [135:0] pend;                           // sectors waiting for their erase
 wire        in_pend = pend[sec];
@@ -305,7 +307,7 @@ always @*
 	case(chip)
 		C_F016:  all_sec = {96'd0, 32'hFFFFFFFF, 8'h00};
 		C_W800:  all_sec = {112'd0, 16'hFFFE, 8'h0F};
-		C_W640, C_GLN, C_GLS: all_sec = {{127{1'b1}}, 1'b0, 8'hFF};
+		C_W640, C_GLN, C_GLS: all_sec = {{127{1'b1}}, 1'b0, 6'h3F, {2{~pin2}}};
 		default: all_sec = {120'd0, ~wp, 8'h00};
 	endcase
 

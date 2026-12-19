@@ -19,6 +19,8 @@
 static Vnms8245_core* top;
 static SdImage<Vnms8245_core> sd;
 static SdImage<Vnms8245_core, SavPort> sav;     // cartridge save file (block device 0)
+static SdImage<Vnms8245_core, Mmc1Port> mmc1;   // SD cards of the MegaFlashROM SCC+ SD
+static SdImage<Vnms8245_core, Mmc2Port> mmc2;
 static SdramModel<Vnms8245_core> sdr;
 static uint64_t cycles = 0;
 static int failures = 0;
@@ -36,6 +38,7 @@ static void tick() {
     cycles++;
     sd.step(top);
     sav.step(top);                  // after sd: it does not clear the shared sd_buff_wr
+    mmc1.step(top); mmc2.step(top);
     sdr.step(top);
     if (top->ce_pix) {
         if (!top->vga_hblank && !top->vga_vblank && fx < FW && fy < FH) {
@@ -1095,8 +1098,194 @@ static void test_flash() {
     top->cart1_type = 0;
 }
 
+// ---- MegaFlashROM SCC+ SD -------------------------------------------------
+enum { C_MFRSD = 75 };
+// command with the dummy accesses of Nextor's driver (SD_CMD in mfrsd.asm)
+static uint8_t sd_cmd(uint8_t c, uint32_t a, int* polls = nullptr) {
+    rd12(0x4000);
+    wr(0x4000, 0x40 | c); wr(0x4000, a >> 24); wr(0x4000, a >> 16); wr(0x4000, a >> 8); wr(0x4000, a); wr(0x4000, 0x95);
+    rd12(0x4000); rd12(0x4000);
+    for (int i = 0; i < 256; i++) { uint8_t r = rd12(0x4000); if (r != 0xFF) { if (polls) *polls = i; return r; } }
+    return 0xFF;
+}
+static bool sd_token() { for (int i = 0; i < 5000; i++) if (rd12(0x4000) == 0xFE) return true; return false; }
+static uint16_t crc16(const std::vector<uint8_t>& d) {
+    uint16_t c = 0;
+    for (uint8_t b : d) for (int i = 7; i >= 0; i--) c = (c << 1) ^ ((((c >> 15) ^ (b >> i)) & 1) ? 0x1021 : 0);
+    return c;
+}
+static std::vector<uint8_t> sd_block(int n, uint16_t* crc = nullptr) {
+    std::vector<uint8_t> v;
+    for (int i = 0; i < n; i++) v.push_back(rd12(0x4000));
+    uint16_t c = rd12(0x4000) << 8; c |= rd12(0x4000);
+    if (crc) *crc = c;
+    return v;
+}
+static uint8_t sd_write(uint8_t token, uint8_t seed) {    // returns the data response
+    wr(0x4000, token);
+    for (int i = 0; i < 512; i++) wr(0x4000, (uint8_t)(seed + i * 3));
+    rd12(0x4000); rd12(0x4000); rd12(0x4000);             // CRC, CRC, the dummy of the driver
+    return rd12(0x4000) & 0x1F;
+}
+static int sd_busy() { int n = 0; while (rd12(0x4000) == 0 && n < 100000) n++; return n; }
+
+static void test_mfrsd() {
+    printf("MegaFlashROM SCC+ SD: flash, subslots\n");
+    auto img = make_img(0x720000);
+    load_cart(1, img, C_MFRSD);
+    out(0xA8, 0x55);                             // slot 1 in all pages
+    check("subslot register reads inverted", rd12(0xFFFF), 0xFF);
+    check("subslot 0: recovery ROM at 4000", rd12(0x4123), img[0x123]);
+    check("... mirrored at 8000", rd12(0x8123), img[0x123]);
+    wr(0xFFFF, 0x55);
+    check("FFFF = 55 reads AA", rd12(0xFFFF), 0xAA);
+    check("subslot 1: 4000 = flash 10000", rd12(0x4123), img[0x10123]);
+    check("... A000 = bank 3", rd12(0xA123), img[0x16123]);
+    wr(0x9000, 5);
+    check("Konami SCC bank 5 at 8000", rd12(0x8123), img[0x1A123]);
+    wr(0x7FFE, 1); wr(0x7FFD, 2);
+    check("offset 102h", rd12(0x8123), img[0x10123 + (0x105 + 2) * 0x2000]);
+    wr(0x7FFE, 0); wr(0x7FFD, 0);
+    wr(0x7FFC, 0x13);
+    check("DSK mode: bank 0 = flash 4000", rd12(0x4123), img[0x4123]);
+    check("... bank 1 = flash 6000", rd12(0x6123), img[0x6123]);
+    wr(0x7FFC, 0x03);
+    wr(0x9000, 0x3F); wr(0x9801, 0x5A);
+    check("SCC", rd12(0x9801), 0x5A);
+    wr(0xBFFE, 0x20); wr(0xB000, 0x80); wr(0xB880, 0x3C);
+    check("SCC-I at B800", rd12(0xB880), 0x3C);
+    wr(0xBFFE, 0);
+    wr(0x7FFF, 0xC0); wr(0x7000, 0xC1);
+    check("ASCII16, 9-bit banks", rd12(0xA123), img[0x10123 + 0x183 * 0x2000]);
+    wr(0x7FFF, 0x40); wr(0x6000, 0x05);
+    check("64 KB mode", rd12(0x4123), img[0x10123 + 5 * 0x4000]);
+    wr(0x7FFF, 0x80); wr(0x6000, 0); wr(0x6800, 1);
+    fl_cmd(0x4AAA, 0x4555, 0x90);
+    check("flash ID through subslot 1", rd12(0x4000), 0x20);
+    wr(0x4000, 0xF0);
+    fl_prog(0x4AAA, 0x4555, 0x4000, 0x00);
+    check("programmed", rd12(0x4000), 0x00);
+    wr(0x7FFC, 0x02);
+    fl_cmd(0x4AAA, 0x4555, 0x90);
+    check("flash writes off: no ID", rd12(0x4002), img[0x10002]);
+    wr(0x7FFC, 0x03);
+    wr(0xFFFF, 0x00);
+    uint8_t old = rd12(0x4010);
+    fl_prog(0x4AAA, 0x4555, 0x4010, 0x00);
+    check("first 16 KB protected (WP#)", rd12(0x4010), old);
+    wr(0x4000, 0xF0); wr(0x4000, 0xF0);
+    wr(0xFFFF, 0x04); wr(0x7FFC, 0x01); wr(0xFFFF, 0x00);
+    fl_prog(0x4AAA, 0x4555, 0x4010, 0x00);
+    check("... writable with WP# high", rd12(0x4010), 0x00);
+
+    printf("MegaFlashROM SCC+ SD: memory mapper\n");
+    wr(0xFFFF, 0xA8);                            // pages 1-3: RAM, page 0: ROM
+    for (int i = 0; i < 4; i++) out(0xFC + i, i);
+    wr(0x4000, 0x11); wr(0x8000, 0x22); wr(0xC000, 0x33);
+    out(0xFD, 2); check("segment 2 in page 1", rd12(0x4000), 0x22);
+    out(0xFD, 3); check("segment 3", rd12(0x4000), 0x33);
+    wr(0x7FFF, 0x77); wr(0xFFFF, 0xA8);
+    check("FFFF does not write the RAM", rd12(0x7FFF), 0x77);
+    out(0xFD, 31); wr(0x4000, 0x44); out(0xFD, 1);
+    check("segment 1 kept", rd12(0x4000), 0x11);
+    out(0xFD, 63); check("32 segments", rd12(0x4000), 0x44);
+
+    printf("MegaFlashROM SCC+ SD: SD card\n");
+    wr(0xFFFF, 0xFF);
+    check("subslot 3: kernel at 4000", rd12(0x4123), img[0x700123]);
+    check("... bank 1 at 6000", rd12(0x6123), img[0x702123]);
+    wr(0x6000, 0x40);
+    check("no card: FF", sd_cmd(0, 0), 0xFF);
+    mmc1.data.resize(8 << 20);
+    for (size_t i = 0; i < mmc1.data.size(); i++) mmc1.data[i] = (uint8_t)(i * 5 + (i >> 9) * 17 + 1);
+    auto card = mmc1.data;
+    mmc1.mount(); ticks(10);
+    for (int i = 0; i < 10; i++) rd12(0x5000);
+    check("before CMD0: no answer", sd_cmd(8, 0x1AA), 0xFF);
+    int polls = 0;
+    check("CMD0: idle", sd_cmd(0, 0, &polls), 0x01);
+    check("... at the first poll of the driver", polls, 0);
+    check("read before initialization: illegal", sd_cmd(17, 0), 0x05);
+    check("CMD8", sd_cmd(8, 0x1AA), 0x01);
+    rd12(0x4000); rd12(0x4000);
+    check("... 2.7-3.6 V", rd12(0x4000), 0x01);
+    check("... pattern", rd12(0x4000), 0xAA);
+    check("CMD41 without CMD55: illegal", sd_cmd(41, 0x40000000), 0x05);
+    check("CMD55", sd_cmd(55, 0), 0x01);
+    check("ACMD41: ready", sd_cmd(41, 0x40000000), 0x00);
+    check("CMD58", sd_cmd(58, 0), 0x00);
+    check("... SDHC", rd12(0x4000), 0xC0);
+    for (int i = 0; i < 3; i++) rd12(0x4000);
+    uint16_t crc = 0;
+    check("CMD9", sd_cmd(9, 0), 0x00);
+    check("... token", sd_token(), 1);
+    auto csd = sd_block(16, &crc);
+    check("... 8 MB: C_SIZE", csd[7] << 16 | csd[8] << 8 | csd[9], 15);
+    check("... CRC16", crc, crc16(csd));
+    check("CMD10", sd_cmd(10, 0), 0x00);
+    sd_token(); auto cid = sd_block(16);
+    check("... product name", cid[3] == 'M' && cid[7] == 'r', 1);
+
+    check("CMD17", sd_cmd(17, 3), 0x00);
+    check("... token", sd_token(), 1);
+    auto b = sd_block(512, &crc);
+    check("... block 3", memcmp(b.data(), &card[3 * 512], 512), 0);
+    check("... CRC16", crc, crc16(b));
+    check("... then FF", rd12(0x4000), 0xFF);
+    uint64_t r0 = mmc1.reads;
+    check("CMD18", sd_cmd(18, 100), 0x00);
+    int bad = 0;
+    for (int i = 0; i < 4; i++) { if (!sd_token()) bad++; b = sd_block(512); bad += memcmp(b.data(), &card[(100 + i) * 512], 512) != 0; }
+    check("... 4 blocks", bad, 0);
+    check("CMD12", sd_cmd(12, 0), 0x00);
+    check("... no block read too many", (unsigned)(mmc1.reads - r0), 4);
+    check("CMD18 up to the end of the card", sd_cmd(18, 16383), 0x00);
+    sd_token(); sd_block(512);
+    { uint8_t t = 0xFF; for (int i = 0; i < 10 && t == 0xFF; i++) t = rd12(0x4000); check("... then out of range", t, 0x08); }
+    sd_cmd(12, 0);
+    check("CMD17 past the end: parameter error", sd_cmd(17, 16384), 0x40);
+
+    check("CMD24", sd_cmd(24, 7), 0x00);
+    rd12(0x4000);
+    check("... data accepted", sd_write(0xFE, 9), 0x05);
+    check_range("... busy", sd_busy(), 5, 1000);
+    check("... in the image", mmc1.data[7 * 512 + 511], (uint8_t)(9 + 511 * 3));
+    check("... next block kept", mmc1.data[8 * 512], card[8 * 512]);
+    check("CMD25", sd_cmd(25, 20), 0x00);
+    rd12(0x4000);
+    bad = 0;
+    for (int i = 0; i < 3; i++) { bad += sd_write(0xFC, 40 + i) != 5; sd_busy(); }
+    wr(0x4000, 0xFD); rd12(0x4000); rd12(0x4000); sd_busy();
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 512; j++) bad += mmc1.data[(20 + i) * 512 + j] != (uint8_t)(40 + i + j * 3);
+    check("... 3 blocks written", bad, 0);
+    check("... block after them kept", mmc1.data[23 * 512], card[23 * 512]);
+    check("read back", (sd_cmd(17, 21), sd_token(), sd_block(512)[1]), 44);
+
+    // read stopped while the image is being read
+    sd_cmd(18, 50); rd12(0x4000); rd12(0x4000); rd12(0x4000);
+    sd_cmd(12, 0);
+    sd_cmd(17, 60); sd_token(); b = sd_block(512);
+    check("stop during a read, then another block", memcmp(b.data(), &card[60 * 512], 512), 0);
+
+    wr(0x5800, 1);
+    check("slot 2: no card", sd_cmd(0, 0), 0xFF);
+    mmc2.data.assign(1 << 20, 0x99); mmc2.readonly = true; mmc2.mount(); ticks(10);
+    sd_cmd(0, 0); sd_cmd(55, 0); sd_cmd(41, 0x40000000);
+    check("slot 2: write-protected image", (sd_cmd(24, 0), rd12(0x4000), sd_write(0xFE, 1)), 0x0D);
+    check("... unchanged", mmc2.data[0], 0x99);
+    wr(0x5800, 0);
+    check("slot 1 still initialized", sd_cmd(13, 0), 0x00);
+    wr(0x6000, 0);
+    check("kernel back at 4000", rd12(0x4123), img[0x700123]);
+    mmc1.data.clear(); mmc1.mount(); ticks(10);
+
+    load_cart(1, {}, 0);
+    out(0xA8, 0x00);
+    top->cart1_type = 0;
+}
+
 int main(int argc, char** argv) {
-    sav.clear_shared = false;
+    sav.clear_shared = mmc1.clear_shared = mmc2.clear_shared = false;
     Verilated::commandArgs(argc, argv);
     top = new Vnms8245_core;
 
@@ -1694,6 +1883,7 @@ int main(int argc, char** argv) {
     test_mappers();
     test_sram();
     test_flash();
+    test_mfrsd();
 
     printf("SDRAM chip model\n");
     check("no SDRAM protocol errors", (unsigned)sdr.errors, 0);

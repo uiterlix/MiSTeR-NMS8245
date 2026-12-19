@@ -1,7 +1,7 @@
 //============================================================================
 //  Boards of the flash cartridges: everything around the flash chip
 //
-//  After the openMSX classes RomManbow2, MegaFlashRomSCCPlus,
+//  After the openMSX classes RomManbow2, MegaFlashRomSCCPlus, ...PlusSD,
 //  KonamiUltimateCollection, ReproCartridgeV1/V2, Yamanooto, RomAscii16X and
 //  RomMatraInk. This module has the bank, configuration and volume registers
 //  and decodes the CPU's accesses; the flash chip (amd_flash), the SCC-I and
@@ -11,6 +11,16 @@
 //  command); the order in which the registers take effect within it follows
 //  openMSX, hence the blocking assignments to the n_* copies. The flash
 //  address is always the one before the write.
+//
+//  MegaFlashROM SCC+ SD: subslots 0 recovery ROM (the first 16 KB of the
+//  flash), 1 MegaFlashROM SCC+ (from 64 KB), 2 512 KB memory mapper, 3
+//  MegaSD (the last 1 MB, ASCII8; banks 40-7F: SD cards). The SD port returns
+//  the byte that was shifted in during the access before: its driver (Nextor,
+//  MegaFlashRomSD/mfrsd.asm) reads one extra byte before the card's data
+//  response, which by the SD specification follows at once. (openMSX has no
+//  such register but delays the card's responses by the same amounts.)
+//  The ports of its memory mapper can only be written; the NMS 8245's own
+//  mapper answers reads. FFFF only goes to the subslot register.
 //============================================================================
 
 module flash_board
@@ -23,6 +33,7 @@ module flash_board
 	input      [15:0] a,
 	input       [7:0] d,
 	input             wr_s,
+	input             rd_s,
 	input             io_wr_s,
 
 	output reg [22:0] fl_addr,        // flash address of a
@@ -43,12 +54,22 @@ module flash_board
 	output            psg2_lat,       // second PSG (Repro Cartridge V2, A0h)
 	output            psg2_wr,
 	output      [8:0] psg_gain,       // /128 (164: level of the machine's PSG)
-	output      [8:0] psg2_gain
+	output      [8:0] psg2_gain,
+
+	// MegaFlashROM SCC+ SD
+	output            wp_pin,         // flash Vpp/WP# low
+	output            ram,            // a is in the memory mapper, at ram_a
+	output     [18:0] ram_a,
+	output            sd_x,           // SPI byte (both directions)
+	output reg        sd_card,        // SD slot
+	output            sd_cs_n,
+	output      [7:0] sd_d,
+	input       [7:0] sd_q            // the card's byte, one clock after sd_x
 );
 
 localparam [3:0] B_NONE = 0, B_MFRSCC = 1, B_MANBOW = 2, B_MANBOW2 = 3, B_HAMA = 4, B_RBSC = 5,
                  B_MFRP = 6, B_KUC = 7, B_REPRO1 = 8, B_REPRO2 = 9, B_YAMA = 10, B_A16X = 11,
-                 B_MATRA = 12;
+                 B_MATRA = 12, B_MFRSD = 13;
 
 wire mb_fam = board >= B_MFRSCC && board <= B_RBSC;
 wire kuc_fam = board == B_KUC || board == B_REPRO1 || board == B_REPRO2;
@@ -79,6 +100,37 @@ wire        wB8  = am[15:11] == 5'b10111;                             // B800-BF
 wire        bffe = am[15:1] == 15'h5FFF;                              // BFFE/BFFF
 
 //----------------------------------------------------------------------------
+// MegaFlashROM SCC+ SD
+//----------------------------------------------------------------------------
+wire        is_sd = board == B_MFRSD;
+reg   [7:0] ccr;                   // config register (7FFC)
+reg   [1:0] offh;                  // offset bits 9-8
+reg   [7:0] b3[4];                 // subslot 3 (MegaSD) banks
+reg   [4:0] mm[4];                 // memory mapper segments
+wire        exp    = !ccr[2];
+wire        ssr    = is_sd && exp && a == 16'hFFFF;
+wire  [1:0] ss     = !exp ? 2'd1 : 2'(subs >> {a[15:14], 1'b0});
+wire        s1     = is_sd && ss == 2'd1 && !ssr;
+wire        s3     = is_sd && ss == 2'd3 && mid;
+wire        sd_hit = s3 && a[15:13] == 3'd2 && b3[0][7:6] == 2'b01;       // 4000-5FFF
+assign ram     = is_sd && ss == 2'd2 && !ssr && !ccr[5];
+assign ram_a   = {mm[a[15:14]], a[13:0]};
+assign wp_pin  = is_sd && ccr[1];
+assign sd_x    = sel && sd_hit && (rd_s || (wr_s && a[12:11] != 2'b11));
+assign sd_cs_n = a[12];
+assign sd_d    = wr_s ? d : 8'hFF;
+
+reg   [7:0] sd_sh, sd_rq;          // shift register, byte given to the CPU
+reg         sd_x1;
+always @(posedge clk) begin
+	sd_x1 <= sd_x;
+	if(sd_x)  sd_rq <= sd_sh;
+	if(sd_x1) sd_sh <= sd_q;
+	if(reset) sd_card <= 0;
+	else if(sel && sd_hit && wr_s && a[12:11] == 2'b11) sd_card <= d[0];
+end
+
+//----------------------------------------------------------------------------
 // Flash address
 //----------------------------------------------------------------------------
 wire        lin   = cfg[7:6] == 2'b01;                                // MFR SCC+: linear 64 KB mode
@@ -89,10 +141,17 @@ wire [12:0] mlow  = {a[11:0], a[12]};                                 // CPU A12
 wire [19:0] maddr = (lin ? {sbo[5:0], a[13], mlow} : {sbo[6:0], mlow}) + {sub, 18'd0};
 wire [11:0] bk    = bank[pg];
 wire  [7:0] kbk   = bk[7:0] + offs;
+// MegaFlashROM SCC+ SD, subslot 1: 9-bit banks, 10-bit offset, 64 KB up
+wire  [1:0] mpg   = lin ? a[15:14] : pg;
+wire  [8:0] mbk   = bank[mpg][8:0];
+wire        dsk   = ccr[4] && !mpg[1] && mbk == {8'd0, mpg[0]};           // DSK kernel instead
+wire  [9:0] mbo   = dsk ? {9'b111111101, mpg[0]} : {1'b0, mbk} + {offh, offs};
+wire [22:0] m1addr = (lin ? {mbo[8:0], a[13:0]} : {mbo, a[12:0]}) + 23'h010000;
 
 always @* begin
 	case(board)
 		B_MFRP:   fl_addr = {3'd0, maddr};
+		B_MFRSD:  fl_addr = (ss == 2'd0) ? {9'd0, a[13:0]} : (ss == 2'd3) ? {3'b111, b3[pg][6:0], a[12:0]} : m1addr;
 		B_KUC:    fl_addr = {cfg[7:6], kbk, a[12:0]};
 		B_REPRO1: fl_addr = {mainb[1:0], bk[7:0], a[12:0]};
 		B_REPRO2: fl_addr = {mainb, bk[6:0], a[12:0]};
@@ -109,14 +168,15 @@ end
 //----------------------------------------------------------------------------
 function scc_win(input [7:0] m, input [7:0] b2, input [7:0] b3);
 	case(board)
-		B_MFRP:  scc_win = m[5] ? (b3[7] && wB8) : (b2[5:0] == 6'h3F && w98);
+		B_MFRP, B_MFRSD:
+		         scc_win = m[5] ? (b3[7] && wB8) : (b2[5:0] == 6'h3F && w98);
 		B_YAMA:  scc_win = m[5] ? (b3[7] && wB8 && !bffe) : (b2[5:0] == 6'h3F && w98);
 		default: scc_win = !m[4] && !a[8] &&
 		                   (m[5] ? (b3[7] && wB8) : (b2[5:0] == 6'h3F && w98));
 	endcase
 endfunction
 
-wire mfr_scc = cfg[7:6] == 2'b00;                                     // SCC available
+wire mfr_scc = is_sd ? (s1 && cfg[7:5] == 3'd0) : cfg[7:6] == 2'b00;   // SCC available
 
 assign scc_mode = (mb_fam || board == B_NONE) ? 2'd0 : sccm[5] ? 2'd2 : 2'd1;
 assign scc_vol  = (board == B_REPRO2) ? vol[2:0] : 3'd2;
@@ -137,6 +197,12 @@ always @* begin
 			fl_rd  = lin | mid;
 			scc_rd = mfr_scc && scc_win(sccm, raw[2], raw[3]);
 			if(cfg[4] && a == 16'hFFFF) begin reg_rd = 1; reg_q = ~subs; end
+		end
+		B_MFRSD: begin
+			fl_rd  = !ssr && (ss == 2'd0 || (ss == 2'd1 && (lin | mid)) || (s3 && !sd_hit));
+			scc_rd = mfr_scc && scc_win(sccm, raw[2], raw[3]);
+			if(ssr)    begin reg_rd = 1; reg_q = ~subs; end
+			if(sd_hit) begin reg_rd = 1; reg_q = sd_rq; end
 		end
 		B_KUC, B_REPRO1: scc_rd = scc_win(sccm, bank[2][7:0], bank[3][7:0]);
 		B_REPRO2: scc_rd = cfg[1:0] == 0 && scc_win(sccm, bank[2][7:0], bank[3][7:0]);
@@ -163,12 +229,14 @@ end
 // Writes
 //----------------------------------------------------------------------------
 // Register values after the configuration part of this write
-reg [7:0] n_cfg, n_sccm, n_enar, n_offs;
+reg [7:0] n_cfg, n_sccm, n_enar, n_offs, n_ccr;
+reg [1:0] n_offh;
 reg       n_wen, b_set;
 reg [1:0] b_idx;                                                          // bank register to write
 reg [9:0] ya_bank;
 always @* begin
 	n_cfg = cfg; n_sccm = sccm; n_enar = enar; n_offs = offs; n_wen = wen;
+	n_ccr = ccr; n_offh = offh;
 	fl_wr = 0; scc_wr = 0; b_set = 0; b_idx = pg;
 	case(board)
 		B_MFRP: begin
@@ -191,6 +259,27 @@ always @* begin
 					end
 				endcase
 			end
+		end
+		B_MFRSD: begin
+			if(s1) begin
+				if(!ccr[7] && a == 16'h7FFC) n_ccr = d;
+				if(!cfg[2] && a == 16'h7FFF) n_cfg = d;
+				if(!cfg[1] && a == 16'h7FFD) n_offs = d;
+				if(!cfg[1] && a == 16'h7FFE) n_offh = d[1:0];
+				if(n_cfg[7:5] == 3'b000) begin
+					if(bffe) n_sccm = d;
+					scc_wr = scc_win(n_sccm, raw[2], raw[3]) && !n_sccm[4];
+				end
+				if(!scc_wr && !n_cfg[1] && mid) case(n_cfg[7:5])
+					3'b000: b_set = a[12:11] == 2'b10;
+					3'b001: b_set = !(n_cfg[3] && a < 16'h6000) && !(a < 16'h5000 || a[15:11] == 5'b01011);
+					3'b010, 3'b011: b_set = 1;
+					3'b100, 3'b101: begin b_set = a[15:13] == 3'd3; b_idx = a[12:11]; end
+					default: begin b_set = a[15:13] == 3'd3 && !a[11]; b_idx = {a[12], 1'b0}; end
+				endcase
+			end
+			fl_wr = n_ccr[0] && !scc_wr && !ssr &&
+			        (ss == 2'd0 || (ss == 2'd1 && (lin | mid)) || (s3 && !sd_hit));
 		end
 		B_KUC:
 			if(mid) begin
@@ -257,6 +346,8 @@ always @(posedge clk) begin
 		for(int i = 0; i < 16; i++) sbank[i] <= {6'd0, 2'(i)};
 		scc_en <= 0; sccm <= 0; cfg <= 0; offs <= 0; subs <= 0; wen <= 0; mainb <= 0;
 		vol <= 8'b10_000_010; enar <= 0; fpga <= 0;
+		ccr <= 8'h03; offh <= 0;
+		for(int i = 0; i < 4; i++) begin b3[i] <= (i == 1) ? 8'd1 : 8'd0; mm[i] <= 5'(3 - i); end
 	end
 	else begin
 		if(sel & wr_s) begin
@@ -265,6 +356,8 @@ always @(posedge clk) begin
 			enar <= n_enar;
 			offs <= n_offs;
 			wen  <= n_wen;
+			ccr  <= n_ccr;
+			offh <= n_offh;
 
 			if(b_set) begin
 				if(board == B_MFRP) begin
@@ -275,6 +368,14 @@ always @(posedge clk) begin
 						sbank[{n_sub, b_idx[1], 1'b1}] <= {d[6:0], 1'b1};
 					end
 					else sbank[{n_sub, b_idx}] <= d & mfr_msk;
+				end
+				else if(board == B_MFRSD) begin
+					if(n_cfg[7:5] == 3'b000) raw[pg] <= d;
+					if(n_cfg[7:6] == 2'b11) begin
+						bank[{b_idx[1], 1'b0}] <= {3'd0, d, 1'b0};
+						bank[{b_idx[1], 1'b1}] <= {3'd0, d, 1'b1};
+					end
+					else bank[b_idx] <= {4'd0, d & ((n_cfg[7:6] == 2'b00 && n_cfg[0]) ? (n_cfg[5] ? 8'h1F : 8'h3F) : 8'hFF)};
 				end
 				else if(b_two) begin
 					bank[{b_idx[1], 1'b0}] <= {4'd0, d[6:0], 1'b0};
@@ -287,7 +388,8 @@ always @(posedge clk) begin
 				else bank[b_idx] <= {4'd0, (board == B_REPRO2 && n_cfg[1:0] == 2'd1) ? d & 8'h7F : d};
 			end
 
-			if(board == B_MFRP && cfg[4] && a == 16'hFFFF) subs <= d;
+			if(ssr || (board == B_MFRP && cfg[4] && a == 16'hFFFF)) subs <= d;
+			if(s3 && !sd_hit && a[15:13] == 3'd3) b3[a[12:11]] <= d;
 			if(mb_fam && board != B_RBSC && a[15:11] == 5'b10010) scc_en <= (d[5:0] == 6'h3F);
 			if(board == B_A16X && a[13]) bank[{1'b0, a[12]}] <= {a[11:8], d};
 
@@ -300,6 +402,7 @@ always @(posedge clk) begin
 			if(board == B_REPRO1 && a[7:0] == 8'h13) mainb <= {1'b0, d[1:0]};
 			if(board == B_REPRO2 && a[7:0] == 8'h33) mainb <= d[2:0];
 			if(board == B_REPRO2 && a[7:0] == 8'h31) vol <= d;
+			if(is_sd && a[7:2] == 6'b111111) mm[a[1:0]] <= d[4:0];
 		end
 	end
 end
@@ -311,8 +414,8 @@ assign dac_wr = board == B_KUC && sel && wr_s && mid && !scc_wr && n_cfg[3] && a
 // PSGs
 //----------------------------------------------------------------------------
 wire has_psg = board == B_MANBOW2 || board == B_HAMA || board == B_MFRP || board == B_REPRO1 ||
-               board == B_REPRO2 || board == B_YAMA;
-wire echo    = board == B_YAMA && cfg[1];                                 // also listens at A0/A1
+               board == B_REPRO2 || board == B_YAMA || board == B_MFRSD;
+wire echo    = (board == B_YAMA && cfg[1]) || (is_sd && ccr[3]);                                // also listens at A0/A1
 assign psg_lat  = io_wr_s && has_psg && (a[7:0] == 8'h10 || (echo && a[7:0] == 8'hA0));
 assign psg_wr   = io_wr_s && has_psg && (a[7:0] == 8'h11 || (echo && a[7:0] == 8'hA1));
 assign psg_in   = (board == B_MANBOW2 || board == B_HAMA) && a[7:0] == 8'h12;
