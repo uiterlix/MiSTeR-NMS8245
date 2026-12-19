@@ -841,7 +841,8 @@ end
 //   key click (PPI volume 16000, 8-bit DAC 80h -> FFh): 3969
 //   SCC channel (ROM cartridge volume 9000, x 1/128): (wave x vol >> 4) x 281/16
 wire        [13:0] psg_sum = psg_a + psg_b + psg_c;
-wire signed [18:0] psg_mix = $signed({5'd0, psg_sum} * 19'sd41) >>> 5;
+wire        [19:0] psg_mul = 20'(psg_sum) * 20'd41;                        // up to 503,685
+wire signed [18:0] psg_mix = $signed({4'd0, psg_mul[19:5]});
 wire signed [23:0] scc_mul = (24'(c1_sound) + 24'(c2_sound)) * 24'sd281;
 wire signed [19:0] scc_mix = 20'(scc_mul >>> 4);
 wire signed [19:0] mix     = psg_mix + (key_click ? 19'sd3969 : 19'sd0) + scc_mix +

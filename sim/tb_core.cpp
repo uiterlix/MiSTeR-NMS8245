@@ -1361,6 +1361,18 @@ int main(int argc, char** argv) {
     wr(0xFFFF, 0xAA);
 
     printf("PSG\n");
+    {   // the mixer must not overflow: tone and noise off = the channel level
+        auto psg_w = [](int r, int v) { out(0xA0, r); out(0xA1, v); };
+        psg_w(7, 0xBF); psg_w(8, 0); psg_w(9, 0); psg_w(10, 0); ticks(50);
+        int silent = (int16_t)top->audio;
+        psg_w(8, 15); ticks(50);
+        check("PSG: one channel at full volume", (int16_t)top->audio - silent, 4095 * 41 / 32);
+        psg_w(9, 15); ticks(50);
+        check("PSG: two channels at full volume", (int16_t)top->audio - silent, 2 * 4095 * 41 / 32);
+        psg_w(10, 15); ticks(50);
+        check("PSG: three channels at full volume", (int16_t)top->audio - silent, 3 * 4095 * 41 / 32);
+        psg_w(8, 0); psg_w(9, 0); psg_w(10, 0);
+    }
     out(0xA0, 7); out(0xA1, 0xB8);
     out(0xA0, 7);
     check("R7 read back", in(0xA2), 0xB8);
