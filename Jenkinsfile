@@ -7,7 +7,7 @@
 //   MiSTer cores (no license needed). The image is ~3 GB: the first build on a
 //   node spends a while pulling it.
 //
-// The RBF is archived as MSX-PHILIPS-NMS8245_<date>-<commit>.rbf, the name the
+// The RBF is archived as MSX-NMS8245_<date>-<commit>.rbf, the name the
 // core has on the MiSTer.
 pipeline {
   agent {
@@ -58,7 +58,7 @@ spec:
 
   environment {
     CORE_NAME    = 'NMS8245'               // Quartus project / revision
-    RELEASE_NAME = 'MSX-PHILIPS-NMS8245'   // core name on the MiSTer
+    RELEASE_NAME = 'MSX-NMS8245'   // core name on the MiSTer
   }
 
   stages {

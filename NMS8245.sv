@@ -191,7 +191,7 @@ assign AUDIO_MIX = 0;
 
 `include "build_id.v"
 localparam CONF_STR = {
-	"MSX-PHILIPS-NMS8245;;",
+	"MSX-NMS8245;;",
 	"F1,ROMBIN,Load System ROM;",
 	"S1,DSK,Mount Drive A:;",
 	"SC2,VHDIMGDSK,Mount SD Card 1;",
@@ -306,7 +306,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
 
 //////////////////   RESET / ROM LOAD   ///////////////////
 
-// Index 0 = boot.rom (auto-loaded from games/MSX-PHILIPS-NMS8245), index 1 = OSD load
+// Index 0 = boot.rom (auto-loaded from games/MSX-NMS8245), index 1 = OSD load
 wire rom_download = ioctl_download && (ioctl_index[5:0] == 6'd0 || ioctl_index[5:0] == 6'd1);
 wire rom_wr       = rom_download && ioctl_wr && (ioctl_addr[26:16] == 0);
 
@@ -321,7 +321,7 @@ wire cas_download  = ioctl_download && (ioctl_index[5:0] == 6'd4);
 
 wire reset = RESET | status[0] | buttons[1] | ~locked | rom_download | ~rom_loaded | cart_download | sav_busy;
 
-// Cartridge SRAM: Main mounts saves/MSX-PHILIPS-NMS8245/<rom>.sav as block
+// Cartridge SRAM: Main mounts saves/MSX-NMS8245/<rom>.sav as block
 // device 0 after loading a cartridge ("FS"); it belongs to the cartridge
 // loaded last. Saved with the OSD entry, or when the OSD opens (Autosave).
 reg sav_slot = 0;

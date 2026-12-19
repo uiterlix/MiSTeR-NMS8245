@@ -2,7 +2,7 @@
 //  Cartridge SRAM or flash <-> MiSTer save file
 //
 //  The usual MiSTer arrangement: loading a cartridge ("FS" in CONF_STR)
-//  makes Main mount saves/MSX-PHILIPS-NMS8245/<rom name>.sav as hps_io block
+//  makes Main mount saves/MSX-NMS8245/<rom name>.sav as hps_io block
 //  device 0. Main creates the file on the first write; until then it is
 //  mounted with size 0.
 //

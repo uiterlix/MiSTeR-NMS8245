@@ -54,7 +54,7 @@ SHA-1 `cc57c1dcd7249ea9f8e2547244592e7d97308ed0`. Versions 1.06
 (`b746192dc333eaf2a725a44777303808a3649d63`) and 1.05 also work, because they
 have the same layout.
 
-Copy it to the MiSTer SD card as `games/MSX-PHILIPS-NMS8245/boot.rom` to load it
+Copy it to the MiSTer SD card as `games/MSX-NMS8245/boot.rom` to load it
 automatically, or load it from the OSD with "Load System ROM". The CPU stays in
 reset until a ROM has been loaded. Keep local copies in `roms/`, which git
 ignores.
@@ -63,8 +63,8 @@ ignores.
 
 - **FPGA:** open `NMS8245.qpf` in Quartus Prime Lite 17.0.x and compile. The
   RBF ends up as `output_files/NMS8245.rbf`. On the MiSTer the core is called
-  **MSX-PHILIPS-NMS8245** (set in `CONF_STR`), so release the RBF as
-  `MSX-PHILIPS-NMS8245_YYYYMMDD.rbf` (for example in `_Computer/`). Its file name is what the
+  **MSX-NMS8245** (set in `CONF_STR`), so release the RBF as
+  `MSX-NMS8245_YYYYMMDD.rbf` (for example in `_Computer/`). Its file name is what the
   MiSTer menu shows.
 - **Unit test:** `make -C sim test` checks the board logic with Verilator. The
   testbench plays the CPU: slots, mapper, ROM and RAM decoding, PSG,
@@ -92,7 +92,7 @@ ignores.
 - **CI:** `Jenkinsfile` runs on the home Jenkins (job `MiSTeR-NMS8245-branches`,
   one build per branch, repo scan every 5 minutes). It runs the unit test,
   compiles the boot simulation, synthesizes with Quartus 17.0.2, checks timing,
-  and archives `MSX-PHILIPS-NMS8245_<date>-<commit>.rbf`.
+  and archives `MSX-NMS8245_<date>-<commit>.rbf`.
 
 ## Layout
 
@@ -411,7 +411,7 @@ other cartridges, use an MGL file with its own set name, which gets its own
 settings (choose the type once and save the settings):
 
     <mistergamedescription>
-        <rbf>_Computer/MSX-PHILIPS-NMS8245</rbf>
+        <rbf>_Computer/MSX-NMS8245</rbf>
         <setname same_dir="1">NMS8245-NEXTOR</setname>
         <file delay="2" type="s" index="2" path="card.vhd"/>
         <file delay="2" type="f" index="2" path="mfrsd.rom"/>
@@ -432,7 +432,7 @@ in both slots, the one in slot 1 has the cards.
 follow openMSX `RomAscii8_8` and `RomAscii16_2`. They can't be guessed,
 because openMSX finds these games in its database, so set them in the OSD.
 Saving works the usual MiSTer way: loading a cartridge mounts
-`saves/MSX-PHILIPS-NMS8245/<rom name>.sav`. Its contents are loaded into the
+`saves/MSX-NMS8245/<rom name>.sav`. Its contents are loaded into the
 SRAM (the machine stays in reset meanwhile). A missing file means blank SRAM (FFh, like openMSX),
 and the file is created on the first save. The SRAM is saved with
 *Save SRAM*, or whenever the OSD opens (*Autosave SRAM*, on by default), but
