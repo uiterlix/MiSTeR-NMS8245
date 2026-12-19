@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Write an SD card image: an MBR with one FAT16 partition (Nextor, PCs).
 
-    python3 tools/mksdimg.py out.vhd <size in MB, 8-2000> [files...]
+    python3 tools/mksdimg.py out.vhd <size in MB, 8-2000> [files and directories...]
 
-The files go to the root directory (8.3 names).
+The files go to the root directory; a directory goes there with its name and
+everything in it (8.3 names).
 """
 import os, struct, sys
 
@@ -32,18 +33,40 @@ struct.pack_into('<BBBI11s8s', bs, 36, 0x80, 0, 0x29, 0x12345678, b'NMS8245    '
 bs[510:] = b'\x55\xAA'
 
 fat = [0xFFF8, 0xFFFF]
-dirs = bytearray()
 data = bytearray()
-for f in files:
-    d = open(f, 'rb').read()
-    name, _, ext = os.path.basename(f).upper().partition('.')
-    if len(name) > 8 or len(ext) > 3: sys.exit(f'{f}: not an 8.3 name')
-    c = (len(d) + spc * 512 - 1) // (spc * 512)
+DATE = (2026 - 1980) << 9 | 12 << 5 | 19
+
+def alloc(size):
+    """Reserve a chain of clusters; returns the first one."""
+    c = (size + spc * 512 - 1) // (spc * 512)
     first = len(fat) if c else 0
     for i in range(c): fat.append(len(fat) + 1 if i < c - 1 else 0xFFFF)
-    data += d + bytes(c * spc * 512 - len(d))
-    dirs += struct.pack('<8s3sB10sHHHI', name.ljust(8).encode(), ext.ljust(3).encode(), 0x20, b'\0' * 10,
-                        0, (2026 - 1980) << 9 | 12 << 5 | 19, first, len(d))
+    data.extend(bytes(c * spc * 512))
+    return first
+
+def put(first, d):
+    if first: data[(first - 2) * spc * 512:(first - 2) * spc * 512 + len(d)] = d
+
+def entry(name, attr, first, size):
+    n, _, e = ('', '', '') if name[0] == '.' else name.partition('.')
+    if len(n) > 8 or len(e) > 3: sys.exit(f'{name}: not an 8.3 name')
+    n = (name if name[0] == '.' else n).ljust(8) + e.ljust(3)
+    return struct.pack('<11sB10sHHHI', n.encode('ascii'), attr, b'\0' * 10, 0, DATE, first, size)
+
+def add(path, parent):
+    """Store a file or directory; returns its directory entry."""
+    name = os.path.basename(os.path.normpath(path)).upper()
+    if not os.path.isdir(path):
+        d = open(path, 'rb').read()
+        first = alloc(len(d)); put(first, d)
+        return entry(name, 0x20, first, len(d))
+    names = sorted(f for f in os.listdir(path) if f[0] != '.')
+    first = alloc((len(names) + 2) * 32)
+    put(first, entry('.', 0x10, first, 0) + entry('..', 0x10, parent, 0)
+        + b''.join(add(os.path.join(path, f), first) for f in names))
+    return entry(name, 0x10, first, 0)
+
+dirs = b''.join(add(f, 0) for f in files)
 if len(fat) - 2 > clusters or len(files) > root: sys.exit('files do not fit')
 fb = struct.pack(f'<{len(fat)}H', *fat).ljust(fatsz * 512, b'\0')
 with open(out, 'wb') as o:

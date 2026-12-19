@@ -399,12 +399,28 @@ a dump of your own cartridge, or an image built from a Nextor 2.1 release
 https://github.com/Konamiman/Nextor/releases):
 
     python3 tools/mkmfrsd.py Nextor-2.1.4.MegaFlashSDSCC.2-slots.ROM mfrsd.rom
-    python3 tools/mksdimg.py card.vhd 512 files...      # an SD card image
+    python3 tools/mksdimg.py card.vhd 512 files/dirs...  # an SD card image
 
 Load `mfrsd.rom` as cartridge 1 with the mapper type *MegaFlash SCC+ SD*,
 choose the image with *Mount SD Card 1* (it stays mounted the next time) and
 reset. Nextor takes over from the built-in disk ROM; the floppy drive keeps
 working. Without the owner's dump there is no recovery menu.
+
+To start a card from the MiSTer menu without changing the mapper type for
+other cartridges, use an MGL file with its own set name, which gets its own
+settings (choose the type once and save the settings):
+
+    <mistergamedescription>
+        <rbf>_Computer/MSX-PHILIPS-NMS8245</rbf>
+        <setname same_dir="1">NMS8245-NEXTOR</setname>
+        <file delay="2" type="s" index="2" path="card.vhd"/>
+        <file delay="2" type="f" index="2" path="mfrsd.rom"/>
+    </mistergamedescription>
+
+A card with NEXTOR.SYS, COMMAND2.COM and SofaRun can flash and start games:
+SofaRun knows this cartridge. It notes in SROM.FLH which game is in the
+flash; delete that file in AUTOEXEC.BAT, because the flash is only saved when
+the OSD opens.
 
 `rtl/cart/mmc_spi.sv` is an SDHC card in SPI mode, after the SD
 specification. The cartridge's SD port returns the byte of the previous
