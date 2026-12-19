@@ -406,7 +406,7 @@ choose the image with *Mount SD Card 1* (it stays mounted the next time) and
 reset. Nextor takes over from the built-in disk ROM; the floppy drive keeps
 working. Without the owner's dump there is no recovery menu.
 
-`rtl/cart/sd_card.sv` is an SDHC card in SPI mode, after the SD
+`rtl/cart/mmc_spi.sv` is an SDHC card in SPI mode, after the SD
 specification. The cartridge's SD port returns the byte of the previous
 access; that is inferred from its driver, not measured. With this cartridge
 in both slots, the one in slot 1 has the cards.

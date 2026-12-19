@@ -600,7 +600,7 @@ wire [7:0] m_d  = c1_mmc ? c1_md  : c2_md;
 wire [7:0] mmc1_q, mmc2_q;
 assign     mmc_q = m_s ? mmc2_q : mmc1_q;
 
-sd_card sd_card1
+mmc_spi sd_card1
 (
 	.clk(clk),
 	.xfer(m_x & (m_s == 1'b0)),
@@ -620,7 +620,7 @@ sd_card sd_card1
 	.sd_buff_din(mmc1_buff_din)
 );
 
-sd_card sd_card2
+mmc_spi sd_card2
 (
 	.clk(clk),
 	.xfer(m_x & (m_s == 1'b1)),

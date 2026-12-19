@@ -7,7 +7,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/scc.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/amd_flash.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/flash_board.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/sd_card.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/mmc_spi.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/cart_slot.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cart/sram_save.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cas_player.sv
