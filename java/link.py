@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turns compiled Java classes into a machine code program for the MSX2.
 
-usage: link.py MAIN-CLASS -cp DIR[:DIR...] -o OUT.rom [--sym FILE] [-v]
+usage: link.py MAIN-CLASS -cp DIR-OR-JAR[:DIR-OR-JAR...] -o OUT.rom [--sym FILE] [-v]
 
 Starting from main, it takes the methods, fields and classes that can be
 used, translates their bytecode to the instructions of vm.asm, and puts that
@@ -13,6 +13,7 @@ import os
 import re
 import struct
 import sys
+import zipfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
@@ -41,6 +42,7 @@ if_acmpne goto ifnull ifnonnull""".split())
 VM = "msx/VM"
 NATIVE = {VM: "write copy kind name address free exit clone digits".split(),
           "msx/MSX": "key waitKey input stick trig mode color cursor plot line box tone ticks pause peek poke vpeek vpoke in out".split()}
+SEEDS = [("java/util/Random", n, "(J)V") for n in ("<init>", "setSeed")]
 BOX = dict(I="Integer int", C="Character char", Z="Boolean boolean", B="Byte byte", S="Short short")
 THROWS = dict(M_NPE=("npe", "()V"), M_ZERO=("zero", "()V"), M_INDEX=("index", "(II)V"), M_NEG=("neg", "(I)V"),
               M_CAST=("cast", "(Ljava/lang/Object;)V"), M_STORE=("store", "(Ljava/lang/Object;)V"))
@@ -50,6 +52,17 @@ SIZE = dict(Z=1, B=1, C=2, S=2, I=4)
 
 class Unsupported(Exception):
     pass
+
+
+def read(place, name):
+    """A file from a directory or a jar, None if it is not there."""
+    if isinstance(place, zipfile.ZipFile):
+        return place.read(name) if name in place.NameToInfo else None
+    p = os.path.join(place, name)
+    if os.path.exists(p):
+        with open(p, "rb") as f:
+            return f.read()
+    return None
 
 
 class Method:
@@ -79,8 +92,10 @@ class Class:
     def __init__(self, data):
         self.d, self.p = data, 0
         if self.u4() != 0xCAFEBABE:
-            raise SystemExit("not a class file")
-        self.u4()
+            raise Unsupported("a file that is no class file")
+        self.version = (self.u4() & 0xFFFF) - 44
+        if self.version > 8:
+            raise Unsupported("a class for Java %d: compile it with javac --release 8" % self.version)
         n = self.u2()
         self.cp = [None] * n
         i = 1
@@ -272,6 +287,24 @@ class Code:
                 i += 2
             self.ins.append((at, "ldc" if op == "ldc_w" else op, arg))
         self.end = n
+        for i in range(1, len(self.ins)):
+            if self.ins[i][1] in ("invokespecial", "invokevirtual") and m.cls.ref(self.ins[i][2]) in SEEDS:
+                self.seed(m.cls, i)
+
+    def seed(self, cls, i):
+        """Java's Random gets its seed as a long, ours as an int: the same if it was one."""
+        at, op, arg = self.ins[i - 1]
+        v = cls.cp[arg][1] if op == "ldc2_w" else int(op[-1]) if op in ("lconst_0", "lconst_1") else None
+        if op == "i2l":
+            new = ("nop", None)
+        elif v is not None and -1 << 31 <= (v ^ 1 << 63) - (1 << 63) < 1 << 31:
+            cls.cp.append(("int", (v ^ 1 << 63) - (1 << 63)))
+            new = ("ldc", len(cls.cp) - 1)
+        else:
+            return
+        self.ins[i - 1] = (at, *new)
+        at, op, arg = self.ins[i]
+        self.ins[i] = (at, op, cls.add(*cls.ref(arg)[:2], "(I)V"))
 
     def line(self, at):
         return max([(p, n) for p, n in self.lines if p <= at], default=(0, 0))[1]
@@ -279,7 +312,7 @@ class Code:
 
 class Linker:
     def __init__(self, path, main):
-        self.path = path.split(":")
+        self.path = [zipfile.ZipFile(p) if os.path.isfile(p) else p for p in path.split(":")]
         self.classes, self.strings, self.arrays = {}, {}, {}
         self.todo, self.done = [], []           # methods
         self.seen = set()
@@ -296,9 +329,9 @@ class Linker:
     def get(self, name):
         if name not in self.classes:
             for d in self.path:
-                p = os.path.join(d, name + ".class")
-                if os.path.exists(p):
-                    self.classes[name] = Class(open(p, "rb").read())
+                data = read(d, name + ".class")
+                if data:
+                    self.classes[name] = Class(data)
                     break
             else:
                 raise Unsupported("there is no class " + name.replace("/", "."))
@@ -604,7 +637,7 @@ class Linker:
     def collect(self):
         m = self.get(self.main).methods.get(("main", "([Ljava/lang/String;)V"))
         if not m:
-            raise SystemExit(self.main + " has no main(String[])")
+            raise SystemExit("error: %s has no main(String[])" % self.main.replace("/", "."))
         self.at = None
         self.use(m)
         self.start = m
@@ -1007,7 +1040,7 @@ def link(main, path, out, symbols=None, verbose=False):
         if k.at is None:
             raise SystemExit("error: %s" % e)
         m, c, at = k.at
-        raise SystemExit("%s:%s: error: %s, in %s" % (m.cls.source, c.line(at) if c else "", e, m))
+        raise SystemExit("%s:%s error: %s, in %s" % (m.cls.source, "%d:" % c.line(at) if c and c.line(at) else "", e, m))
     prog = re.sub(r"(?<=\w)\.(?=\w)", "__", "\n".join(k.out))         # the assembler has other plans with .
     with open(out + ".asm", "w") as f:
         f.write(k.machine() + "PROGSTART:\n" + prog + "\nHEAPAT:\nHEAP    equ (HEAPAT + 3) / 4 * 4\n")

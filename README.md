@@ -590,6 +590,18 @@ program. It has:
   most used interfaces of `java.util.function`
 - `msx.MSX` for the machine itself (see `java/lib/msx/MSX.java`)
 
+It takes jars too:
+
+```
+java/make.py game.jar -o disks/
+java/make.py Program.java library.jar -o disks/
+```
+
+The manifest of the first jar says which class has `main`, or `--main CLASS` does. The jar must be compiled for
+Java 8 (`javac --release 8`), and use nothing but what is there: other files in it, as pictures, are
+left out. To try a program on your computer, give it an `msx.MSX` of your own; for the MSX the real one is
+taken.
+
 Not there: `long`, `float`, `double`, threads, `X.class`, streams, `String.format`, files, and what came
 after Java 8. You hear about it when you build. The smallest program takes 6 KB; the program and the Java
 machine together have at most 32 KB, and the program's data at least 16 KB.
@@ -598,7 +610,8 @@ machine together have at most 32 KB, and the program's data at least 16 KB.
 
 `python/test/run.sh`, `js/test/run.sh` and `java/test/run.py` run programs and random expressions on an
 NMS 8245 in openMSX and compare the answers with Python, Node and Java on this computer, also with a garbage
-collection for every new object (`java/test/run.py -gc`). They need openMSX with the system ROM.
+collection for every new object (`java/test/run.py -gc`; with `-jar` it
+builds from jars). They need openMSX with the system ROM.
 What the three share is in `msxlib/`, with a small Z80 assembler (`asm.py`).
 
 ## Cassette
