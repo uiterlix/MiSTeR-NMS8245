@@ -477,6 +477,130 @@ DC, as openMSX's mixer does.
 `tools/mkcart_test.py` writes a small ASCII8 test cartridge; booting it gives
 the same screen as openMSX.
 
+## Python, JavaScript and Java
+
+Three small languages for the MSX2, written for this project after those for the Epson HX-20. Each is a
+32 KB cartridge image of its own; none of them changes the core. A program that looks for divisors runs almost
+four times as fast in Python and JavaScript as in MSX BASIC with `DEFINT`; fractions go at the speed of BASIC, because it is the MSX's own
+calculating part that does them, with its 14 decimal digits.
+
+| | Build | Load Cartridge 1 | Disk with examples |
+|---|---|---|---|
+| Python | `python/make.py disks/` | `python.rom` | `python.dsk` |
+| JavaScript | `js/make.py disks/` | `js.rom` | `js.dsk` |
+| Java | `java/make.py java/examples/Worm.java -o disks/` | `worm.rom` | not needed |
+
+The builds need only Python 3 (and a JDK, 8 to 21, for Java). The cartridge starts by itself. `exit()`, or
+the end of a Java program, goes to BASIC, and `CALL PYTHON`, `CALL JS` or `CALL` and the name of the Java
+program starts it again. CTRL+STOP stops a program.
+
+At its start the cartridge copies itself to RAM, in the place of the BIOS, so that page 1 and 2 are free
+for programs: 18 KB for Python, 20 KB for JavaScript. `mem()` gives what is free.
+
+Python and JavaScript have a prompt, and run programs from disk: `files()` lists the names, `run('SNAKE.PY')`
+runs one, and `AUTOEXEC.PY` or `AUTOEXEC.JS` runs at the start. They cannot save programs: write those on
+another computer, and `tools/mkdsk.py` puts them on a disk image.
+
+Both have the same functions for the machine:
+
+- `cls()`, `locate(x, y)`, `screen(mode)`, `color(text, back, border)`
+- `plot(x, y, colour)`, `line(x1, y1, x2, y2, colour)`, `box(...)`, filled, in SCREEN 5 to 8
+- `sound(channel, hz, volume)`, `beep()`, `psg(register, value)`
+- `key()` (what is pressed, or `''`), `stick(n)`, `trig(n)`, `ticks()` (50 a second), `sleep(ms)`
+- `peek`, `poke`, and `vpeek`, `vpoke` for the video memory
+
+### Python
+
+```
+>>> def fac(n):
+...  return n * fac(n - 1) if n else 1
+...
+>>> fac(30)
+265252859812191058636308480000000
+>>> [sqrt(x) for x in (2, 9)]
+[1.414213562373, 3.0]
+```
+
+It has:
+
+- `if`, `while` and `for` (with `else`), `break`, `continue`, `def` with default values and `name=value`,
+  `lambda`, `global`, `nonlocal`, `return`, `del`, `pass`, `assert`; `try`, `except`, `else`, `finally`,
+  `raise`; comprehensions for lists and dictionaries; f-strings, also with a width or `.2f`
+- whole numbers of any size up to 600 digits, `float`, `bool`, `None`, strings, lists, tuples,
+  dictionaries, `range`, slices, and their usual methods
+- `abs`, `all`, `any`, `bool`, `chr`, `dict`, `enumerate`, `filter`, `float`, `hex`, `input`, `int`,
+  `isinstance`, `len`, `list`, `map`, `max`, `min`, `ord`, `print`, `range`, `repr`, `reversed`, `round`,
+  `sorted`, `str`, `sum`, `tuple`, `type`, `zip`
+- without `import`: `sqrt`, `sin`, `cos`, `tan`, `atan`, `exp`, `log`, `random`, `randint`
+
+Not there: classes, `import`, generators, `with`, sets, `*args`, decorators, and `%` on strings. The other
+differences:
+
+- fractions have 14 digits and stay below 1e63; what is too big is an `OverflowError`
+- `map`, `filter`, `zip`, `enumerate`, `reversed`, `keys` and comprehensions in round brackets give a list
+- `&`, `|` and `^` work on numbers of 16 bits; a bigger one is an error
+- a list that contains itself cannot be shown; running out of memory cannot be caught
+
+### JavaScript
+
+```
+> let count = () => { let n = 0; return () => ++n }, c = count()
+> c(); c()
+2
+> [3, 1, 2].sort().map(x => `${x}: ${(x / 7).toFixed(3)}`)
+[ '1: 0.143', '2: 0.286', '3: 0.429' ]
+```
+
+A line that is not complete goes on after a dot. It has:
+
+- `let`, `const`, `var`, `if`, `while`, `do`, `for` (also `of` and `in`), `switch`, `break`, `continue`,
+  `throw`, `try`, `catch`, `finally`; all operators but `?.` and `instanceof`; template strings
+- functions, also with `=>` and default parameters, that keep the variables around them; `this`, `new`
+- numbers, booleans, `null`, `undefined`, strings, objects and arrays. Bit operations have 32 bits
+- arrays: `push`, `pop`, `shift`, `unshift`, `slice`, `splice`, `concat`, `reverse`, `fill`, `join`,
+  `indexOf`, `includes`, `forEach`, `map`, `filter`, `some`, `every`, `find`, `findIndex`, `reduce`, `sort`
+- strings: `slice`, `substring`, `substr`, `charAt`, `charCodeAt`, `indexOf`, `lastIndexOf`, `includes`,
+  `startsWith`, `endsWith`, `toUpperCase`, `toLowerCase`, `trim`, `repeat`, `padStart`, `padEnd`, `split`,
+  `replace`, `replaceAll`; numbers: `toFixed`, `toString`
+- `Math` (`abs`, `max`, `min`, `sign`, `floor`, `ceil`, `round`, `trunc`, `random`, `sqrt`, `pow`, `sin`,
+  `cos`, `tan`, `atan`, `atan2`, `exp`, `log`, `PI`, `E`), `Object.keys`, `values`, `entries`,
+  `Array.isArray`, `String.fromCharCode`, `Number.isInteger`, `parseInt`, `parseFloat`, `isNaN`,
+  `isFinite`, `Error`, `TypeError`, `RangeError`, `print`, `console.log`, `input`
+
+Not there: classes, prototypes, destructuring, `...`, getters, regular expressions, `async` and modules. The
+other differences:
+
+- fractions have 14 digits, from 1e63 on it is `Infinity`, and there is no `-0`
+- `var` works only at the top level of a function; a function must be there before it is used; a variable
+  may be declared again; a `case` needs `{ }` around it for a `let`
+- places in an array that were never filled are `undefined`; a function has no properties of its own
+- the texts of errors are shorter and do not name the line; running out of memory cannot be caught
+
+### Java
+
+`javac` compiles a program on your computer, `java/link.py` takes the classes and methods that it uses and
+puts them, translated, behind a small Java machine in Z80 code. The result is a cartridge with that
+program. It has:
+
+- the language of Java 8: classes, inheritance, interfaces with default methods, inner and anonymous
+  classes, generics, enums, lambdas and method references, exceptions, `switch` on strings
+- `int` with all its 32 bits, `short`, `byte`, `char`, `boolean`, arrays, and garbage collection
+- a small library: `String`, `StringBuilder`, `Integer`, `Character`, `Math`, `System.out`, exceptions,
+  `ArrayList`, `ArrayDeque`, `HashMap`, `HashSet`, `Arrays`, `Collections`, `Comparator`, `Random`, and the
+  most used interfaces of `java.util.function`
+- `msx.MSX` for the machine itself (see `java/lib/msx/MSX.java`)
+
+Not there: `long`, `float`, `double`, threads, `X.class`, streams, `String.format`, files, and what came
+after Java 8. You hear about it when you build. The smallest program takes 6 KB; the program and the Java
+machine together have at most 32 KB, and the program's data at least 16 KB.
+
+### Tests
+
+`python/test/run.sh`, `js/test/run.sh` and `java/test/run.py` run programs and random expressions on an
+NMS 8245 in openMSX and compare the answers with Python, Node and Java on this computer, also with a garbage
+collection for every new object (`java/test/run.py -gc`). They need openMSX with the system ROM.
+What the three share is in `msxlib/`, with a small Z80 assembler (`asm.py`).
+
 ## Cassette
 
 *Load Cassette* puts a .CAS image in the cassette player (SDRAM, 2 MB; the

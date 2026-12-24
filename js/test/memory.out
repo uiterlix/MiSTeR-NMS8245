@@ -1,0 +1,74 @@
+JAVASCRIPT for the NMS 8245
+> let m = mem()
+> let a = []
+> while (1) a.push(a.length)
+out of memory
+> a.length > 300 && a[5]
+5
+> a = 0
+0
+> mem() > m - 60
+true
+> let s = 'x'
+> while (1) s += s
+out of memory
+> s.length > 500
+true
+> s = 0
+0
+> function r(n) { return r(n + 1) + 1 }
+> r(0)
+RangeError: too many calls
+> try { r(0) } catch (e) { print(e.name) }
+RangeError
+> let o = {}
+> for (let i = 0; i < 100; i++) o['k' + i] = i
+99
+> o.k99
+99
+> throw { a: 1 }
+Uncaught { a: 1 }
+> class A { }
+SyntaxError: not possible here
+> let q = 'abc
+SyntaxError: text without end
+> 1 +* 2
+SyntaxError: unexpected *
+> let x = input('? ')
+? 12
+> x
+'12'
+> poke(50000, 5); peek(50000)
+5
+> vpoke(100, 7); vpeek(100)
+7
+> screen(5); line(0, 0, 50, 50, 8); vpeek(128 * 10 + 5)
+132
+> screen(0)
+> files().sort()
+[ 'LINES.JS', 'WRONG.JS', 'WRONG2.JS' ]
+> run('LINES.JS')
+[ 10, 18 ]
+negative zero positive
+6
+big
+six
+oops
+done
+5
+two
+lines { ( [ 2
+{} [ 1, 2.5 ]
+five
+ready
+> i + 1
+6
+> run('WRONG.JS')
+before
+SyntaxError: unexpected *
+> run('WRONG2.JS')
+1
+ReferenceError: nothing is not defined
+> run('NOT.JS')
+Error: no such file
+> 

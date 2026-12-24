@@ -1,0 +1,33 @@
+let m = mem()
+let a = []
+while (1) a.push(a.length)
+a.length > 300 && a[5]
+a = 0
+mem() > m - 60
+let s = 'x'
+while (1) s += s
+s.length > 500
+s = 0
+function r(n) { return r(n + 1) + 1 }
+r(0)
+try { r(0) } catch (e) { print(e.name) }
+let o = {}
+for (let i = 0; i < 100; i++) o['k' + i] = i
+o.k99
+throw { a: 1 }
+class A { }
+let q = 'abc
+1 +* 2
+let x = input('? ')
+12
+x
+poke(50000, 5); peek(50000)
+vpoke(100, 7); vpeek(100)
+screen(5); line(0, 0, 50, 50, 8); vpeek(128 * 10 + 5)
+screen(0)
+files().sort()
+run('LINES.JS')
+i + 1
+run('WRONG.JS')
+run('WRONG2.JS')
+run('NOT.JS')

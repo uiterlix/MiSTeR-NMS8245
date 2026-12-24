@@ -1,0 +1,75 @@
+PYTHON for the NMS 8245
+>>> m = mem()
+>>> a = []
+>>> while 1: a.append(len(a))
+... 
+MemoryError: no memory left
+>>> len(a) > 300, a[5]
+(True, 5)
+>>> a = 0
+>>> mem() > m - 60
+True
+>>> s = 'x'
+>>> while 1: s += s
+... 
+MemoryError: no memory left
+>>> len(s) > 500
+True
+>>> s = 0
+>>> def r(n): return r(n + 1) + 1
+... 
+>>> r(0)
+RecursionError: too many calls
+>>> mem() > m - 200
+True
+>>> try: r(0)
+... except RecursionError: print('caught')
+... 
+caught
+>>> def keep():
+...   a = [i for i in range(100)]
+...   return lambda: sum(a)
+... 
+>>> k = keep()
+>>> for i in range(200): x = keep()
+... 
+>>> k(), x()
+(4950, 4950)
+>>> k = x = 0
+>>> d = {}
+>>> for i in range(1000): d[i % 50] = str(i)
+... 
+>>> len(d), d[7]
+(50, '957')
+>>> d = 0
+>>> b = [[i, str(i), (i,), {i: i}] for i in range(40)]
+>>> b[39], b[0]
+([39, '39', (39,), {39: 39}], [0, '0', (0,), {0: 0}])
+>>> b = 0
+>>> x = 1
+>>> for i in range(400): x *= 7
+... 
+>>> len(str(x))
+339
+>>> x * x
+OverflowError: number too big
+>>> while 1: x *= x
+... 
+OverflowError: number too big
+>>> x = 0
+>>> for i in range(100): exec = lambda y=i: y
+... 
+>>> [1] * 30000
+MemoryError: no memory left
+>>> 'abc' * 30000
+MemoryError: no memory left
+>>> 'ab'.join([str(i) for i in range(2000)])
+MemoryError: no memory left
+>>> sorted([i * 7 % 101 for i in range(150)])[149]
+100
+>>> mem() > m - 400
+True
+>>> r = keep = exec = i = len = 0
+>>> mem() > m - 400
+True
+>>> 
