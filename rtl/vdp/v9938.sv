@@ -66,7 +66,14 @@ module v9938
 	input      [7:0] vb_q,
 
 	// Debug
-	output reg       too_fast      // a CPU VRAM request was lost
+	output reg       too_fast,     // a CPU VRAM request was lost
+
+	// Save states: registers, latches, palette, flags; the command engine
+	// (idle when the state is taken)
+	output           cmd_busy,
+	input            ss_ld,
+	input    [661:0] ss_d,
+	output   [661:0] ss_q
 );
 
 `include "vdp_slots.svh"
@@ -342,8 +349,24 @@ vdp_cmd cmd
 	.tr(cmd_tr),
 	.bd(cmd_bd),
 	.col(cmd_col),
-	.asx(cmd_asx)
+	.asx(cmd_asx),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[661:572]),
+	.ss_q(ss_q[661:572])
 );
+assign cmd_busy = cmd_ce;
+
+genvar gs;
+generate
+	for(gs = 0; gs < 47; gs++) begin : ssr
+		assign ss_q[gs*8 +: 8] = R[gs];
+	end
+	for(gs = 0; gs < 16; gs++) begin : ssp
+		assign ss_q[408 + gs*9 +: 9] = palette[gs];
+	end
+endgenerate
+assign ss_q[407:376] = {pal_first, pal_latch, first, latch, vptr};
+assign ss_q[571:552] = {blink_cnt, blink_state, eo_field, FH, F, cpu_data};
 wire       HR = (hcnt >= right_border) || (hcnt < left_sprites);
 reg  [7:0] status;
 always @* begin
@@ -631,6 +654,13 @@ always @(posedge clk) begin
 				default: ;
 			endcase
 		end
+	end
+
+	if(ss_ld) begin
+		for(int i = 0; i < 47; i++) R[i] <= ss_d[i*8 +: 8];
+		for(int i = 0; i < 16; i++) palette[i] <= ss_d[408 + i*9 +: 9];
+		{pal_first, pal_latch, first, latch, vptr} <= ss_d[407:376];
+		{blink_cnt, blink_state, eo_field, FH, F, cpu_data} <= ss_d[571:552];
 	end
 end
 

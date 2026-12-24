@@ -76,6 +76,26 @@ module sim_system #(parameter int CLK_HZ = 21328125)
 	output        mmc2_wr,
 	input         mmc2_ack,
 	output  [7:0] mmc2_buff_din,
+	input         ss_save,
+	input         ss_load,
+	input   [1:0] ss_slot,
+	output        ss_busy,
+	input         ss_mgr,
+	output        mgr,
+	input         lib_mounted,
+	input         lib_readonly,
+	output [31:0] lib_lba,
+	output        lib_rd,
+	output        lib_wr,
+	input         lib_ack,
+	output  [7:0] lib_buff_din,
+	output [28:0] ddr_addr,
+	output        ddr_rd,
+	output        ddr_we,
+	output [63:0] ddr_din,
+	input  [63:0] ddr_dout,
+	input         ddr_dout_ready,
+	input         ddr_busy,
 	input         sdram_init,
 	output [12:0] SDRAM_A,
 	output  [1:0] SDRAM_BA,
@@ -122,6 +142,8 @@ wire [15:0] cpu_a;
 wire  [7:0] cpu_din;
 wire        cpu_mreq_n, cpu_iorq_n, cpu_rd_n, cpu_wr_n, cpu_m1_n, cpu_rfsh_n;
 wire        cpu_wait_n, cpu_int_n;
+wire        cpu_halt_n, cpu_dirset, cpu_ss_rst;
+wire [211:0] cpu_reg, cpu_dir;
 
 // 3.58 MHz CPU clock: rises on the core's rising-phase enable
 reg cpu_clk = 0;
@@ -144,21 +166,22 @@ z80_top_direct_n cpu
 	.nRD(cpu_rd_n),
 	.nWR(cpu_wr_n),
 	.nRFSH(cpu_rfsh_n),
-	.nHALT(),
+	.nHALT(cpu_halt_n),
 	.nBUSACK(),
 	.nWAIT(cpu_wait_n),
 	.nINT(cpu_int_n),
 	.nNMI(1'b1),
-	.nRESET(~reset),
+	.nRESET(~(reset | cpu_ss_rst)),
 	.nBUSRQ(1'b1),
 	.CLK(cpu_clk),
 	.A(cpu_a),
 	.D(D)
 );
+assign cpu_reg = 0;                // no save states with A-Z80
 `else
 T80pa cpu
 (
-	.RESET_n(~reset),
+	.RESET_n(~(reset | cpu_ss_rst)),
 	.R800_mode(1'b0),
 	.CLK(clk),
 	.CEN_p(cpu_ce_p),
@@ -173,15 +196,15 @@ T80pa cpu
 	.RD_n(cpu_rd_n),
 	.WR_n(cpu_wr_n),
 	.RFSH_n(cpu_rfsh_n),
-	.HALT_n(),
+	.HALT_n(cpu_halt_n),
 	.BUSAK_n(),
 	.OUT0(1'b0),
 	.A(cpu_a),
 	.DI(cpu_din),
 	.DO(D),
-	.REG(),
-	.DIRSet(1'b0),
-	.DIR(212'd0)
+	.REG(cpu_reg),
+	.DIRSet(cpu_dirset),
+	.DIR(cpu_dir)
 );
 `endif
 
@@ -281,6 +304,31 @@ nms8245_core #(.CLK_HZ(CLK_HZ)) core
 	.mmc2_buff_din(mmc2_buff_din),
 	.cas_rewind(cas_rewind),
 	.cas_active(cas_active),
+	.ss_save(ss_save),
+	.ss_load(ss_load),
+	.ss_slot(ss_slot),
+	.ss_busy(ss_busy),
+	.ss_mgr(ss_mgr),
+	.mgr(mgr),
+	.lib_mounted(lib_mounted),
+	.lib_readonly(lib_readonly),
+	.lib_lba(lib_lba),
+	.lib_rd(lib_rd),
+	.lib_wr(lib_wr),
+	.lib_ack(lib_ack),
+	.lib_buff_din(lib_buff_din),
+	.cpu_halt_n(cpu_halt_n),
+	.cpu_reg(cpu_reg),
+	.cpu_dir(cpu_dir),
+	.cpu_dirset(cpu_dirset),
+	.cpu_ss_rst(cpu_ss_rst),
+	.ddr_addr(ddr_addr),
+	.ddr_rd(ddr_rd),
+	.ddr_we(ddr_we),
+	.ddr_din(ddr_din),
+	.ddr_dout(ddr_dout),
+	.ddr_dout_ready(ddr_dout_ready),
+	.ddr_busy(ddr_busy),
 	.sdram_init(sdram_init),
 	.SDRAM_A(SDRAM_A),
 	.SDRAM_BA(SDRAM_BA),

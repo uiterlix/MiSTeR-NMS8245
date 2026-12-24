@@ -146,6 +146,33 @@ module nms8245_core #(
 	input         cas_rewind,
 	output        cas_active,      // tape moving
 
+	// Save states (rtl/savestate.sv): CPU registers, DDR3 slots
+	input         ss_save,
+	input         ss_load,
+	input   [1:0] ss_slot,
+	output        ss_busy,
+	input         ss_mgr,          // open the save manager
+	output        mgr,             // manager mode
+	input         lib_mounted,     // save library (rtl/ssmgr.sv)
+	input         lib_readonly,
+	output [31:0] lib_lba,
+	output        lib_rd,
+	output        lib_wr,
+	input         lib_ack,
+	output  [7:0] lib_buff_din,
+	input         cpu_halt_n,
+	input [211:0] cpu_reg,
+	output [211:0] cpu_dir,
+	output        cpu_dirset,
+	output        cpu_ss_rst,      // CPU reset while a state is put back
+	output [28:0] ddr_addr,
+	output        ddr_rd,
+	output        ddr_we,
+	output [63:0] ddr_din,
+	input  [63:0] ddr_dout,
+	input         ddr_dout_ready,
+	input         ddr_busy,
+
 	input         sdram_init,
 	output [12:0] SDRAM_A,
 	output  [1:0] SDRAM_BA,
@@ -162,8 +189,17 @@ module nms8245_core #(
 );
 
 // The CPU clock (cpu_ce_p / cpu_ce_n) is the V9938's CPUCLK output (see
-// the VDP below). The PSG in the S-3527 is fed the CPU clock enable (the
-// YM2149 model divides internally, as the 1.79 MHz PSG clock on the board).
+// the VDP below), stopped while a save state is taken or put back. The PSG
+// in the S-3527 is fed the CPU clock enable (the YM2149 model divides
+// internally, as the 1.79 MHz PSG clock on the board).
+wire vdp_ce_p, vdp_ce_n, ss_freeze;
+assign cpu_ce_p = vdp_ce_p & ~ss_freeze;
+assign cpu_ce_n = vdp_ce_n & ~ss_freeze;
+
+// Chips: also reset while a save state is put back (not the floppy
+// controller and drive, nor the cassette player)
+wire ss_mrst;
+wire mreset = reset | ss_mrst;
 
 //----------------------------------------------------------------------------
 // Bus cycle decoding (for the memories and chips outside the S-3527)
@@ -212,7 +248,7 @@ assign caps_led = ~caps_led_n;
 s3527 engine
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.ce_p(cpu_ce_p),
 	.a(cpu_a),
 	.din(cpu_dout),
@@ -244,14 +280,17 @@ s3527 engine
 	.pb_wr(pb_wr),
 	.psg_a(psg_a),
 	.psg_b(psg_b),
-	.psg_c(psg_c)
+	.psg_c(psg_c),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[168:0]),
+	.ss_q(ss_q[168:0])
 );
 
 // Keyboard (matrix and ghosting of the keyboard itself)
 keyboard keyboard
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.ps2_key(ps2_key),
 	.row(kbd_row),
 	.data(kbd_data)
@@ -263,7 +302,7 @@ wire [5:0] mouse_n;
 mouse #(.CLK_HZ(CLK_HZ)) mouse
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.ps2_mouse(ps2_mouse),
 	.pb_wr(pb_wr && mouse_port != 2'd0),
 	.strobe(mouse_port == 2'd2 ? cpu_dout[5] : cpu_dout[4]),
@@ -291,7 +330,7 @@ wire        ga_oe;
 m60003a gate_array
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.a(cpu_a),
 	.din(cpu_dout),
 	.dout(ga_q),
@@ -319,8 +358,119 @@ m60003a gate_array
 	.drq(fdc_drq),
 	.intrq(fdc_intrq),
 	.dskchg(fdc_dskchg),
-	.dskchg_rd(fdc_dskchg_rd)
+	.dskchg_rd(fdc_dskchg_rd),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[200:169]),
+	.ss_q(ss_q[200:169])
 );
+
+//----------------------------------------------------------------------------
+// Save states (not part of the machine)
+//----------------------------------------------------------------------------
+localparam int SSW = 5777;                 // chips' state: see the ss_d ranges
+wire [SSW-1:0] ss_d, ss_q;
+wire        ss_ld, ss_mem, ss_ram_we, ss_vram_we, vdp_cmd_busy;
+wire [16:0] ss_ma;
+wire  [7:0] ss_md;
+wire  [7:0] va_q;
+reg   [7:0] ram_q;
+
+savestate #(.SW(SSW)) savestate
+(
+	.clk(clk),
+	.reset(reset),
+	.save(ss_save),
+	.load(ss_load),
+	.slot(ss_slot),
+	.busy(ss_busy),
+	.mgr_open(ss_mgr),
+	.mgr_resume(sm_resume),
+	.mgr_copy(sm_ddr_act),
+	.mgr(mgr),
+	.ce_p(vdp_ce_p),
+	.freeze(ss_freeze),
+	.m1_n(cpu_m1_n),
+	.mreq_n(cpu_mreq_n),
+	.rd_n(cpu_rd_n),
+	.halt_n(cpu_halt_n),
+	.int_n(cpu_int_n),
+	.din(cpu_din),
+	.cpu_reg(cpu_reg),
+	.cpu_dir(cpu_dir),
+	.cpu_dirset(cpu_dirset),
+	.cpu_rst(cpu_ss_rst),
+	.vdp_busy(vdp_cmd_busy),
+	.mrst(ss_mrst),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d),
+	.ss_q(ss_q),
+	.mem_en(ss_mem),
+	.mem_a(ss_ma),
+	.mem_d(ss_md),
+	.ram_we(ss_ram_we),
+	.vram_we(ss_vram_we),
+	.ram_q(ram_q),
+	.vram_q(va_q),
+	.ddr_addr(ss_ddr_addr),
+	.ddr_rd(ss_ddr_rd),
+	.ddr_we(ss_ddr_we),
+	.ddr_din(ss_ddr_din),
+	.ddr_dout(ddr_dout),
+	.ddr_dout_ready(ddr_dout_ready),
+	.ddr_busy(ddr_busy)
+);
+
+// Save manager: program ROM, library controller (I/O 40h-48h in manager mode)
+wire        sm_resume, sm_oe, sm_ddr_act;
+wire  [7:0] sm_q, sm_rom_q;
+wire [28:0] ss_ddr_addr, sm_ddr_addr;
+wire        ss_ddr_rd, ss_ddr_we, sm_ddr_rd, sm_ddr_we;
+wire [63:0] ss_ddr_din, sm_ddr_din;
+
+ssmgr ssmgr
+(
+	.clk(clk),
+	.reset(reset),
+	.mgr(mgr),
+	.a(cpu_a),
+	.din(cpu_dout),
+	.io_wr_s(io_wr_s),
+	.io_rd_end(io_rd_end),
+	.io_rd_port(io_rd_port),
+	.oe(sm_oe),
+	.dout(sm_q),
+	.rom_q(sm_rom_q),
+	.resume(sm_resume),
+	.ddr_act(sm_ddr_act),
+	.ddr_addr(sm_ddr_addr),
+	.ddr_rd(sm_ddr_rd),
+	.ddr_we(sm_ddr_we),
+	.ddr_din(sm_ddr_din),
+	.ddr_dout(ddr_dout),
+	.ddr_dout_ready(ddr_dout_ready),
+	.ddr_busy(ddr_busy),
+	.img_mounted(lib_mounted),
+	.img_readonly(lib_readonly),
+	.img_size(img_size),
+	.sd_lba(lib_lba),
+	.sd_rd(lib_rd),
+	.sd_wr(lib_wr),
+	.sd_ack(lib_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_din(lib_buff_din),
+	.sd_buff_wr(sd_buff_wr)
+);
+
+assign ddr_addr = sm_ddr_act ? sm_ddr_addr : ss_ddr_addr;
+assign ddr_din  = sm_ddr_act ? sm_ddr_din  : ss_ddr_din;
+assign ddr_rd   = ss_ddr_rd | sm_ddr_rd;
+assign ddr_we   = ss_ddr_we | sm_ddr_we;
+
+// Manager mode: slot 0 shows the manager program in 0000-3FFF and the BIOS
+// in 4000-7FFF (for its font)
+wire       mgr_rom  = mgr & sel_sysrom & (cpu_a[15:14] == 2'b00);
+wire [15:0] rom_ax  = (mgr & (cpu_a[15:14] == 2'b01)) ? {2'b00, cpu_a[13:0]} : rom_a;
 
 //----------------------------------------------------------------------------
 // System ROM (64 KB, U7) in SDRAM at 6.5 MB, read like a cartridge ROM (see
@@ -337,10 +487,9 @@ m60003a gate_array
 initial for(int i = 0; i < 131072; i++) ram[i] = (i[0] ^ i[8]) ? 8'hFF : 8'h00;
 `endif
 
-reg  [7:0] ram_q;
-wire [16:0] ram_a = {seg, cpu_a[13:0]};
+wire [16:0] ram_a = ss_mem ? ss_ma : {seg, cpu_a[13:0]};
 always @(posedge clk) begin
-	if(mem_wr_s & sel_ram) ram[ram_a] <= cpu_dout;
+	if(ss_mem ? ss_ram_we : (mem_wr_s & sel_ram)) ram[ram_a] <= ss_mem ? ss_md : cpu_dout;
 	ram_q <= ram[ram_a];
 end
 
@@ -389,12 +538,15 @@ wire [3:0] rtc_q;
 rp5c01 #(.CLK_HZ(CLK_HZ)) rtc_chip
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.a(rtc_a),
 	.wr(rtc_wr),
 	.din(cpu_dout[3:0]),
 	.dout(rtc_q),
-	.rtc(rtc)
+	.rtc(rtc),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[364:201]),
+	.ss_q(ss_q[364:201])
 );
 
 //----------------------------------------------------------------------------
@@ -404,12 +556,12 @@ wire [7:0] vdp_q;
 wire       vdp_int;
 wire [16:0] va_addr, vb_addr;
 wire        va_we;
-wire  [7:0] va_wdata, va_q, vb_q;
+wire  [7:0] va_wdata, vb_q;
 
 v9938 vdp
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.port(port[1:0]),
 	.wr(io_wr_s & sel_vdp),
 	.rd_start(io_rd & ~io_rd_d & sel_vdp),
@@ -433,18 +585,22 @@ v9938 vdp
 	.va_q(va_q),
 	.vb_addr(vb_addr),
 	.vb_q(vb_q),
-	.cpu_ce_p(cpu_ce_p),
-	.cpu_ce_n(cpu_ce_n),
-	.too_fast()
+	.cpu_ce_p(vdp_ce_p),
+	.cpu_ce_n(vdp_ce_n),
+	.too_fast(),
+	.cmd_busy(vdp_cmd_busy),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[1026:365]),
+	.ss_q(ss_q[1026:365])
 );
 
 // VRAM: four 64K x 4 DRAMs on the board
 vram vram_chips
 (
 	.clk(clk),
-	.a_addr(va_addr),
-	.a_we(va_we),
-	.a_wdata(va_wdata),
+	.a_addr(ss_mem ? ss_ma : va_addr),
+	.a_we(ss_mem ? ss_vram_we : va_we),
+	.a_wdata(ss_mem ? ss_md : va_wdata),
 	.a_q(va_q),
 	.b_addr(vb_addr),
 	.b_q(vb_q)
@@ -479,7 +635,7 @@ wire  [7:0] sdr_q;
 cart_slot #(.CLK_HZ(CLK_HZ)) cart1
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.ce_3m58(cpu_ce_p),
 	.dl(cart_dl & (cart_dl_slot == 2'd0)),
 	.dl_wr(cart_dl_wr),
@@ -530,13 +686,16 @@ cart_slot #(.CLK_HZ(CLK_HZ)) cart1
 	.mmc_sel(c1_ms),
 	.mmc_cs_n(c1_mcs),
 	.mmc_d(c1_md),
-	.mmc_q(mmc_q)
+	.mmc_q(mmc_q),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[3401:1027]),
+	.ss_q(ss_q[3401:1027])
 );
 
 cart_slot #(.CLK_HZ(CLK_HZ)) cart2
 (
 	.clk(clk),
-	.reset(reset),
+	.reset(mreset),
 	.ce_3m58(cpu_ce_p),
 	.dl(cart_dl & (cart_dl_slot == 2'd1)),
 	.dl_wr(cart_dl_wr),
@@ -587,7 +746,10 @@ cart_slot #(.CLK_HZ(CLK_HZ)) cart2
 	.mmc_sel(c2_ms),
 	.mmc_cs_n(c2_mcs),
 	.mmc_d(c2_md),
-	.mmc_q(c1_mmc ? 8'hFF : mmc_q)
+	.mmc_q(c1_mmc ? 8'hFF : mmc_q),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[5776:3402]),
+	.ss_q(ss_q[5776:3402])
 );
 
 //----------------------------------------------------------------------------
@@ -770,7 +932,7 @@ sdram sdram
 	.init(sdram_init),
 	.addr(rom_dl     ? {9'b0_0110_1000, rom_addr} :      // system ROM at 6.5 MB
 	      (cart_dl & ~cas_dl) ? {cart_dl_slot[0], ~cart_dl_slot[0], cart_dl_addr} :
-	      sel_sysrom ? {9'b0_0110_1000, rom_a} :
+	      sel_sysrom ? {9'b0_0110_1000, rom_ax} :
 	      c_sram ? {4'b0011, sel_cart2, 5'd0, sel_cart2 ? c2_off[14:0] : c1_off[14:0]} :
 	      c_xram ? {5'd0, sel_cart2, sel_cart2 ? c2_off[18:0] : c1_off[18:0]} :
 	               {sel_cart2, ~sel_cart2, sel_cart2 ? c2_off : c1_off}),
@@ -816,6 +978,7 @@ always @(posedge clk) begin
 		if(eng_oe)          cpu_din <= eng_q;   // FFFF in slot 3
 		else if(sel_fdc)    cpu_din <= fdc_q;   // WD2793
 		else if(ga_oe)      cpu_din <= ga_q;    // disk latches, DRQ/INTRQ
+		else if(mgr_rom)    cpu_din <= sm_rom_q;   // save manager
 		else if(sel_sysrom) cpu_din <= cart_q;
 		else if(sel_ram)    cpu_din <= ram_rd;
 		else if(sel_cart1 & c1_scc_rd) cpu_din <= c1_scc_q;
@@ -825,6 +988,7 @@ always @(posedge clk) begin
 	end
 	else if(io_rd) begin
 		if(sel_vdp)         cpu_din <= vdp_q;
+		else if(sm_oe)      cpu_din <= sm_q;    // save manager (manager mode only)
 		else if(eng_oe)     cpu_din <= eng_q;   // PSG, PPI, printer
 		else if(ga_oe)      cpu_din <= ga_q;    // mapper
 		else if(sel_rtc)    cpu_din <= {4'hF, rtc_q};   // RTC drives D0-D3 only

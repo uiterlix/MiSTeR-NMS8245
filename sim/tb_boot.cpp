@@ -24,6 +24,14 @@
 // --sd1-out write the image of card 1 back here at the end
 // --cart1, --cart2  ROM image in cartridge slot 1 / 2 (loaded into SDRAM)
 // --cas     .CAS image in the cassette player (loaded before reset)
+// --ss-save, --ss-load  frame at which a save state is taken / put back
+//           (may be given more than once; slot --ss-slot, default 0)
+// --ss-mgr  frame at which the save manager is opened
+// --lib     save library image (block device of the save manager), --lib-out
+//           writes it back at the end
+// --type    also: \e ESC, \u / \d cursor up / down
+// --ss-in   a .ss file in slot 0 at power-up (as MiSTer loads it)
+// --ss-out  write slot 0 to this .ss file at the end (as MiSTer saves it)
 // --cart1-type, --cart2-type  mapper: 0 auto (default), 1 plain, 2 ASCII8,
 //           3 ASCII16, 4 Konami, 5 Konami SCC, 6 generic 8 KB, 7 Sound
 //           Cartridge (SCC+, needs no image); all codes: the T_* list in
@@ -90,10 +98,32 @@ static bool write_png(const char* path, int w, int h, const std::vector<uint8_t>
 // ---------------------------------------------------------------------------
 // Simulation
 // ---------------------------------------------------------------------------
+// DDR3 (MiSTer's Avalon port, 64-bit words): the four save state slots,
+// with a busy signal now and then and a read latency
+static const uint32_t DDR_BASE = 0x07C00000, DDR_WORDS = 5 * 0x10000;   // slot 4: the save manager's staging area
+static std::vector<uint64_t> ddr(DDR_WORDS, 0);
+static int ddr_lat = 0;
+static uint64_t ddr_q = 0;
+static uint32_t ddr_rng = 1;
+static uint64_t ddr_writes = 0, ddr_reads = 0;
+static void ddr_step() {
+    top->ddr_dout_ready = 0;
+    if (ddr_lat && --ddr_lat == 0) { top->ddr_dout = ddr_q; top->ddr_dout_ready = 1; }
+    ddr_rng = ddr_rng * 1103515245u + 12345u;
+    bool busy = ((ddr_rng >> 16) & 3) == 0;
+    top->ddr_busy = busy;
+    if (busy || !(top->ddr_we || top->ddr_rd)) return;
+    uint32_t w = top->ddr_addr - DDR_BASE;
+    if (w >= DDR_WORDS) { fprintf(stderr, "DDR access outside the slots: %08X\n", top->ddr_addr); exit(1); }
+    if (top->ddr_we) { ddr[w] = top->ddr_din; ddr_writes++; }
+    else { ddr_q = ddr[w]; ddr_lat = 4; ddr_reads++; }
+}
+
 static void tick() {
     top->clk = 0; top->eval();
     top->clk = 1; top->eval();
     sdr.step(top);
+    ddr_step();
     cycles++;
 }
 
@@ -142,7 +172,7 @@ static bool ps2_for(char c, uint8_t& code, bool& shift) {
     return true;
 }
 
-struct KeyEvent { uint64_t at; uint8_t code; bool pressed; };
+struct KeyEvent { uint64_t at; uint16_t code; bool pressed; };
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
@@ -152,6 +182,10 @@ int main(int argc, char** argv) {
     std::string sd1_path, sd2_path, sd1_out, disk_path, disk_out, cart_path[2], cas_path;
     int cart_type[2] = {0, 0};
     int frames = 300, every = 25;
+    std::vector<std::pair<int, int>> ss_events;           // frame, 0 save 1 load 2 manager
+    std::string lib_path, lib_out;
+    int ss_slot = 0;
+    std::string ss_in, ss_out;
     long settle = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -168,6 +202,9 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < t.size(); i++) {   // \n in the argument means RETURN
                 if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'n') { type_text += '\n'; i++; }
                 else if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'p') { type_text += '\x01'; i++; }
+                else if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'e') { type_text += '\x1b'; i++; }
+                else if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'u') { type_text += '\x02'; i++; }
+                else if (t[i] == '\\' && i + 1 < t.size() && t[i + 1] == 'd') { type_text += '\x03'; i++; }
                 else type_text += t[i];
             }
         }
@@ -182,6 +219,14 @@ int main(int argc, char** argv) {
         else if (a == "--sd1-out") sd1_out = next();
         else if (a == "--cas") cas_path = next();
         else if (a == "--cart2-type") cart_type[1] = atoi(next().c_str());
+        else if (a == "--ss-save") ss_events.push_back({atoi(next().c_str()), false});
+        else if (a == "--ss-load") ss_events.push_back({atoi(next().c_str()), true});
+        else if (a == "--ss-slot") ss_slot = atoi(next().c_str());
+        else if (a == "--ss-in") ss_in = next();
+        else if (a == "--ss-mgr") ss_events.push_back({atoi(next().c_str()), 2});
+        else if (a == "--lib") lib_path = next();
+        else if (a == "--lib-out") lib_out = next();
+        else if (a == "--ss-out") ss_out = next();
         else if (a == "--settle") settle = atol(next().c_str());   // extra clocks in reset after the ROM load
     }
     if (rom_path.empty()) { fprintf(stderr, "usage: %s --rom <64 KB system ROM> [options]\n", argv[0]); return 2; }
@@ -203,6 +248,14 @@ int main(int argc, char** argv) {
     top->ps2_key = 0;
     // MiSTer clock: Wed 16 Dec 2026, 23:30:00 (sent once at power-up)
     top->rtc[0] = 0x16233000; top->rtc[1] = 0x00032612; top->rtc[2] = 0;
+    if (!ss_in.empty()) {
+        FILE* f = fopen(ss_in.c_str(), "rb");
+        if (!f) { perror(ss_in.c_str()); return 2; }
+        size_t got = fread(ddr.data(), 1, 0x80000, f);
+        fclose(f);
+        printf("save state %s: %zu bytes in slot 0\n", ss_in.c_str(), got);
+    }
+    top->ss_slot = ss_slot;
     top->reset = 1;
     top->sdram_init = 1;
     for (int i = 0; i < 4; i++) tick();
@@ -258,11 +311,32 @@ int main(int argc, char** argv) {
     uint16_t last_pc = 0;
 
     bool old_led = false;
+    bool old_ss_busy = false, old_mgr = false;
+    SdImage<Vsim_system, LibPort> lib;
+    lib.clear_shared = false;
+    if (!lib_path.empty()) {
+        if (!lib.load(lib_path)) { perror(lib_path.c_str()); return 2; }
+        lib.mount();
+        for (int i = 0; i < 10; i++) { tick(); lib.step(top); }
+    }
+    uint64_t ss_start = 0;
     while (frame < frames) {
         tick();
+        top->ss_save = 0; top->ss_load = 0; top->ss_mgr = 0;
+        if (top->mgr != old_mgr) {
+            old_mgr = top->mgr;
+            printf("frame %4d  manager mode %s\n", frame, old_mgr ? "on" : "off");
+        }
+        if (top->ss_busy != old_ss_busy) {
+            old_ss_busy = top->ss_busy;
+            if (old_ss_busy) ss_start = cycles;
+            else printf("frame %4d  save state done in %.1f ms (DDR: %llu writes, %llu reads)\n", frame,
+                        (cycles - ss_start) * 1000.0 / CLK_HZ, (unsigned long long)ddr_writes, (unsigned long long)ddr_reads);
+        }
         sd.step(top);
         if (!sd1_path.empty()) mmc1.step(top);
         if (!sd2_path.empty()) mmc2.step(top);
+        if (!lib_path.empty()) lib.step(top);          // after sd: it clears the shared sd_buff_wr
         if (psg && psg_on && top->dbg_psg_step) {
             uint16_t v[3] = { top->dbg_psg_a, top->dbg_psg_b, top->dbg_psg_c };
             fwrite(v, 2, 3, psg);
@@ -349,6 +423,12 @@ int main(int argc, char** argv) {
             y = 0;
             std::fill(fb.begin(), fb.end(), 0);
 
+            for (auto& e : ss_events) if (e.first == frame) {
+                if (e.second == 2) { top->ss_mgr = 1; printf("frame %4d  open the save manager\n", frame); continue; }
+                if (e.second) top->ss_load = 1; else top->ss_save = 1;
+                printf("frame %4d  %s slot %d\n", frame, e.second ? "put back the state of" : "take a state into", ss_slot);
+            }
+
             // schedule typing once BASIC is up
             if (!type_text.empty() && !typing_scheduled && frame == type_at) {
                 typing_scheduled = true;
@@ -356,6 +436,12 @@ int main(int argc, char** argv) {
                 const uint64_t gap = CLK_HZ / 25;     // 40 ms per event (2 keyboard scans)
                 for (char c : type_text) {
                     if (c == '\x01') { t += 2 * (uint64_t)CLK_HZ; continue; }   // \p: pause 2 s
+                    if (c == '\x1b' || c == '\x02' || c == '\x03') {       // ESC, cursor up / down
+                        uint16_t k = c == '\x1b' ? 0x76 : c == '\x02' ? 0x175 : 0x172;
+                        keys.push_back({t += gap, k, true});
+                        keys.push_back({t += gap, k, false});
+                        continue;
+                    }
                     uint8_t code; bool shift;
                     if (!ps2_for(c, code, shift)) continue;
                     if (shift) keys.push_back({t += gap, 0x12, true});
@@ -377,6 +463,21 @@ int main(int argc, char** argv) {
         printf("SD card 1: %llu sector reads, %llu writes\n", (unsigned long long)mmc1.reads, (unsigned long long)mmc1.writes);
     if (!sd1_out.empty() && !mmc1.save(sd1_out)) perror(sd1_out.c_str());
     if (!disk_out.empty() && !sd.save(disk_out)) perror(disk_out.c_str());
+    if (!lib_out.empty()) {
+        if (!lib.save(lib_out)) perror(lib_out.c_str());
+        else printf("save library: %llu sector reads, %llu writes, written to %s\n",
+                    (unsigned long long)lib.reads, (unsigned long long)lib.writes, lib_out.c_str());
+    }
+    if (!ss_out.empty()) {
+        uint32_t size = ddr[0] >> 32;
+        FILE* f = fopen(ss_out.c_str(), "wb");
+        if (!f) perror(ss_out.c_str());
+        else {
+            fwrite(ddr.data(), 1, (size + 2) * 4, f);
+            fclose(f);
+            printf("save state: %u bytes to %s\n", (size + 2) * 4, ss_out.c_str());
+        }
+    }
     if (trace) fclose(trace);
     if (marks) fclose(marks);
     if (psg) fclose(psg);

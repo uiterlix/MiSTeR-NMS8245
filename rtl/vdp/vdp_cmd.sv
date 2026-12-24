@@ -71,7 +71,12 @@ module vdp_cmd
 	output reg        tr,
 	output reg        bd,
 	output reg  [7:0] col,
-	output reg  [9:0] asx
+	output reg  [9:0] asx,
+
+	// Save states (taken with the engine idle)
+	input             ss_ld,
+	input      [89:0] ss_d,
+	output     [89:0] ss_q
 );
 
 // Registers
@@ -481,6 +486,10 @@ always @(posedge clk) begin
 		// Leaving the bitmap modes stops a running command
 		if(ce && !bitmap) done;
 	end
+
+	if(ss_ld) {tr, bd, asx, col, LOG, ARG, NY, NX, DY, SY, DX, SX} <= ss_d;
 end
+
+assign ss_q = {tr, bd, asx, col, LOG, ARG, NY, NX, DY, SY, DX, SX};
 
 endmodule

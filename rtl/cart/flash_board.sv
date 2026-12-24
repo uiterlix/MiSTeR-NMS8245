@@ -64,7 +64,12 @@ module flash_board
 	output reg        sd_card,        // SD slot
 	output            sd_cs_n,
 	output      [7:0] sd_d,
-	input       [7:0] sd_q            // the card's byte, one clock after sd_x
+	input       [7:0] sd_q,           // the card's byte, one clock after sd_x
+
+	// Save states: bank, configuration and volume registers
+	input             ss_ld,
+	input     [325:0] ss_d,
+	output    [325:0] ss_q
 );
 
 localparam [3:0] B_NONE = 0, B_MFRSCC = 1, B_MANBOW = 2, B_MANBOW2 = 3, B_HAMA = 4, B_RBSC = 5,
@@ -405,7 +410,32 @@ always @(posedge clk) begin
 			if(is_sd && a[7:2] == 6'b111111) mm[a[1:0]] <= d[4:0];
 		end
 	end
+
+	if(ss_ld) begin
+		for(int i = 0; i < 4; i++) begin
+			bank[i] <= ss_d[i*12 +: 12];
+			raw[i]  <= ss_d[176 + i*8 +: 8];
+			b3[i]   <= ss_d[274 + i*8 +: 8];
+			mm[i]   <= ss_d[306 + i*5 +: 5];
+		end
+		for(int i = 0; i < 16; i++) sbank[i] <= ss_d[48 + i*8 +: 8];
+		{offh, ccr, fpga, enar, vol, mainb, wen, subs, offs, cfg, sccm, scc_en} <= ss_d[273:208];
+	end
 end
+
+genvar gb;
+generate
+	for(gb = 0; gb < 4; gb++) begin : ss4
+		assign ss_q[gb*12 +: 12]    = bank[gb];
+		assign ss_q[176 + gb*8 +: 8] = raw[gb];
+		assign ss_q[274 + gb*8 +: 8] = b3[gb];
+		assign ss_q[306 + gb*5 +: 5] = mm[gb];
+	end
+	for(gb = 0; gb < 16; gb++) begin : ss16
+		assign ss_q[48 + gb*8 +: 8] = sbank[gb];
+	end
+endgenerate
+assign ss_q[273:208] = {offh, ccr, fpga, enar, vol, mainb, wen, subs, offs, cfg, sccm, scc_en};
 
 // 8-bit DAC of the Konami Ultimate Collection (with bank 0 disabled)
 assign dac_wr = board == B_KUC && sel && wr_s && mid && !scc_wr && n_cfg[3] && a < 16'h6000 && !a[4];

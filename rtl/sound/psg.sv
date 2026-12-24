@@ -31,7 +31,12 @@ module psg
 	output     [11:0] ch_b,
 	output     [11:0] ch_c,
 	output      [7:0] iob,          // port B (output)
-	output reg        step          // one clock per generator step (for tests)
+	output reg        step,         // one clock per generator step (for tests)
+
+	// Save states: the registers and the envelope position
+	input             ss_ld,
+	input     [140:0] ss_d,
+	output    [140:0] ss_q
 );
 
 reg [7:0] r[16];
@@ -156,7 +161,17 @@ always @(posedge clk) begin
 			holding   <= 0;
 		end
 	end
+	if(ss_ld) begin
+		for(int i = 0; i < 16; i++) r[i] <= ss_d[i*8 +: 8];
+		{attack, estep, hold, alternate, holding} <= ss_d[140:128];
+	end
 end
+
+genvar gi;
+generate for(gi = 0; gi < 16; gi++) begin : ssq
+	assign ss_q[gi*8 +: 8] = r[gi];
+end endgenerate
+assign ss_q[140:128] = {attack, estep, hold, alternate, holding};
 
 //----------------------------------------------------------------------------
 // Output

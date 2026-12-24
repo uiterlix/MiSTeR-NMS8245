@@ -171,7 +171,11 @@ assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
-assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = 0;
+
+// DDR3: the four save state slots (rtl/savestate.sv)
+assign DDRAM_CLK      = clk_sys;
+assign DDRAM_BURSTCNT = 8'd1;
+assign DDRAM_BE       = 8'hFF;
 
 wire   cas_active;
 assign LED_USER    = ioctl_download | cas_active;
@@ -191,11 +195,12 @@ assign AUDIO_MIX = 0;
 
 `include "build_id.v"
 localparam CONF_STR = {
-	"MSX-NMS8245;;",
+	"MSX-NMS8245;SS3E000000:80000;",
 	"F1,ROMBIN,Load System ROM;",
 	"S1,DSK,Mount Drive A:;",
 	"SC2,VHDIMGDSK,Mount SD Card 1;",
 	"SC3,VHDIMGDSK,Mount SD Card 2;",
+	"S4,LIBIMG,Mount Save Library;",
 	"-;",
 	"FS2,ROMMX1MX2,Load Cartridge 1;",
 	"O[20:14],Cartridge 1 mapper,Auto,Plain,ASCII 8K,ASCII 16K,Konami,Konami SCC,Generic 8K,Sound Cart SCC+,ASCII8 8K SRAM,ASCII8 2K SRAM,Koei 8K SRAM,Koei 32K SRAM,Wizardry,ASCII16 2K SRAM,ASCII16 8K SRAM,ASCII8 32K SRAM,ASCII8 reversed,Generic 16K,Page 2 (8000),Normal 0000,Normal 4000,Normal 8000,Normal C000,Mirrored 0000,Mirrored 4000,Mirrored 8000,Mirrored C000,MSX-DOS2,MSX-Write,Padial 8K,Padial 16K,R-Type,Cross Blaim,Harry Fox,Super Lode Runner,Super Swangi,Game Master 2,Halnote,RAM File,Majutsushi DAC,Synthesizer DAC,Keyboard Master,PlayBall,Nettou Yakyuu,Namco,Wonder Kid,Dooly,MSXtra,Neo-8,Neo-16,Zemina 25-in-1,Zemina 80-in-1,Zemina 90-in-1,Zemina 126-in-1,Korean 128-in-1,Al-Alamiah 30-in-1,RetroHard 31-in-1,MultiRom,Matra Compilation,Holy Quran,Holy Quran 2,Arc,MegaFlashROM SCC,Manbow 2,Manbow 2 (v2),Hamaraja Night,RBSC 2MB Flash,MegaFlashROM SCC+,Konami Ultimate,Repro Cart V1,Repro Cart V2,Yamanooto,ASCII16-X,Matra INK,ROM Hunter Mk2,MegaFlash SCC+ SD;",
@@ -210,6 +215,11 @@ localparam CONF_STR = {
 	"-;",
 	"O1,Aspect ratio,Original,Full Screen;",
 	"O23,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%;",
+	"-;",
+	"O[33:32],Save state slot,1,2,3,4;",
+	"R[34],Save state;",
+	"R[35],Restore state;",
+	"R[36],Save manager;",
 	"-;",
 	"OD,Joysticks Swap,No,Yes;",
 	"OBC,Mouse,Off,Port 1,Port 2;",
@@ -236,7 +246,7 @@ pll pll
 
 //////////////////   HPS I/O   ///////////////////
 
-wire [31:0] status;
+wire [127:0] status;
 wire        sav_busy, sav_avail;
 wire  [1:0] buttons;
 wire        forced_scandoubler;
@@ -246,17 +256,18 @@ wire [15:0] joy_A, joy_B;
 wire [64:0] rtc;
 wire [24:0] ps2_mouse;
 
-wire  [3:0] img_mounted;
+wire  [4:0] img_mounted;
 wire        img_readonly;
 wire [63:0] img_size;
-wire [31:0] sd_lba[4];
-wire  [5:0] sd_blk_cnt[4];
-wire  [3:0] sd_rd, sd_wr, sd_ack;
+wire [31:0] sd_lba[5];
+wire  [5:0] sd_blk_cnt[5];
+wire  [4:0] sd_rd, sd_wr, sd_ack;
 assign sd_blk_cnt[2] = 0;
 assign sd_blk_cnt[3] = 0;
+assign sd_blk_cnt[4] = 0;
 wire [13:0] sd_buff_addr;
 wire  [7:0] sd_buff_dout;
-wire  [7:0] sd_buff_din[4];
+wire  [7:0] sd_buff_din[5];
 wire        sd_buff_wr;
 
 wire        ioctl_download;
@@ -266,7 +277,7 @@ wire [26:0] ioctl_addr;
 wire  [7:0] ioctl_dout;
 wire        cart_dl_wait;
 
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(4)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(5)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -340,9 +351,12 @@ wire  [7:0] cpu_dout, cpu_din;
 wire        cpu_mreq_n, cpu_iorq_n, cpu_rd_n, cpu_wr_n, cpu_m1_n, cpu_rfsh_n;
 wire        cpu_wait_n, cpu_int_n;
 
+wire        cpu_halt_n, cpu_dirset, cpu_ss_rst;
+wire [211:0] cpu_reg, cpu_dir;
+
 T80pa #(.Mode(0), .R800_MULU(0)) cpu
 (
-	.RESET_n(~reset),
+	.RESET_n(~(reset | cpu_ss_rst)),
 	.R800_mode(1'b0),
 	.CLK(clk_sys),
 	.CEN_p(cpu_ce_p),
@@ -357,12 +371,23 @@ T80pa #(.Mode(0), .R800_MULU(0)) cpu
 	.RD_n(cpu_rd_n),
 	.WR_n(cpu_wr_n),
 	.RFSH_n(cpu_rfsh_n),
-	.HALT_n(),
+	.HALT_n(cpu_halt_n),
 	.BUSAK_n(),
 	.A(cpu_a),
 	.DI(cpu_din),
-	.DO(cpu_dout)
+	.DO(cpu_dout),
+	.REG(cpu_reg),
+	.DIRSet(cpu_dirset),
+	.DIR(cpu_dir)
 );
+
+// Save states: OSD buttons (MiSTer writes the slots to savestates/MSX-NMS8245)
+// and the save manager (a library image mounted as block device 4)
+reg  ss_save_d, ss_load_d, ss_mgr_d;
+always @(posedge clk_sys) begin ss_save_d <= status[34]; ss_load_d <= status[35]; ss_mgr_d <= status[36]; end
+wire ss_save = status[34] & ~ss_save_d;
+wire ss_load = status[35] & ~ss_load_d;
+wire ss_mgr  = status[36] & ~ss_mgr_d;
 
 // MiSTer joystick bits: 0 right, 1 left, 2 down, 3 up, 4 fire1, 5 fire2
 wire [15:0] joy_0 = status[13] ? joy_B : joy_A;
@@ -475,6 +500,31 @@ nms8245_core core
 	.cas_rewind(status[10]),
 	.cas_active(cas_active),
 
+	.ss_save(ss_save),
+	.ss_load(ss_load),
+	.ss_slot(status[33:32]),
+	.ss_busy(),
+	.ss_mgr(ss_mgr),
+	.mgr(),
+	.lib_mounted(img_mounted[4]),       // save library: block device 4
+	.lib_readonly(img_readonly),
+	.lib_lba(sd_lba[4]),
+	.lib_rd(sd_rd[4]),
+	.lib_wr(sd_wr[4]),
+	.lib_ack(sd_ack[4]),
+	.lib_buff_din(sd_buff_din[4]),
+	.cpu_halt_n(cpu_halt_n),
+	.cpu_reg(cpu_reg),
+	.cpu_dir(cpu_dir),
+	.cpu_dirset(cpu_dirset),
+	.cpu_ss_rst(cpu_ss_rst),
+	.ddr_addr(DDRAM_ADDR),
+	.ddr_rd(DDRAM_RD),
+	.ddr_we(DDRAM_WE),
+	.ddr_din(DDRAM_DIN),
+	.ddr_dout(DDRAM_DOUT),
+	.ddr_dout_ready(DDRAM_DOUT_READY),
+	.ddr_busy(DDRAM_BUSY),
 	.sdram_init(~locked),
 	.SDRAM_A(SDRAM_A),
 	.SDRAM_BA(SDRAM_BA),

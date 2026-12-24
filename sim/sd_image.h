@@ -58,6 +58,17 @@ struct Mmc2Port {
     template <typename T> static auto& din(T* t)      { return t->mmc2_buff_din; }
 };
 
+struct LibPort {
+    template <typename T> static auto& mounted(T* t)  { return t->lib_mounted; }
+    template <typename T> static auto& readonly(T* t) { return t->lib_readonly; }
+    template <typename T> static auto& lba(T* t)      { return t->lib_lba; }
+    template <typename T> static int blk_cnt(T*)      { return 0; }
+    template <typename T> static auto& rd(T* t)       { return t->lib_rd; }
+    template <typename T> static auto& wr(T* t)       { return t->lib_wr; }
+    template <typename T> static auto& ack(T* t)      { return t->lib_ack; }
+    template <typename T> static auto& din(T* t)      { return t->lib_buff_din; }
+};
+
 template <typename T, typename P = DiskPort>
 struct SdImage {
     bool clear_shared = true;

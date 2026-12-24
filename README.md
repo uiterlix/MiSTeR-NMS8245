@@ -119,6 +119,10 @@ rtl/fdc/philips_fdc.sv WD2793 and drive mechanics (one module: the controller
                       drive pins); gets SIDE-SL, DS0, MOTOR-ON from the gate array
 rtl/fdc/fdd_image.sv  track buffer, .dsk image on the SD card
 rtl/sound/psg.sv      PSG (after openMSX AY8910.cc)
+rtl/savestate.sv      save states (not part of the machine): takes and puts back
+                      the state of the CPU, the chips, RAM and VRAM
+rtl/ssmgr.sv          save manager: library controller, program ROM
+rtl/ssmgr/ssmgr.asm   save manager program (tools/mkssmgr.py builds ssmgr.hex)
 rtl/cpu/              T80 Z80 core
 sim/                  Verilator unit test, boot simulation, A-Z80 (sim only)
 frames/               boot simulation output (git-ignored)
@@ -627,6 +631,75 @@ The user LED is on while the tape moves.
 
 `tools/mkcas_test.py` writes a test tape (an ASCII BASIC program); loading
 it with `RUN"CAS:"` gives the same screen as openMSX.
+
+## Save states
+
+Not part of the NMS 8245: the core can take the state of the machine and
+put it back later, for games without a save option. Two ways:
+
+**MiSTer save states.** *Save state slot* chooses one of four slots, *Save
+state* takes the state into it and *Restore state* puts it back. MiSTer
+writes the slots to `savestates/MSX-NMS8245/<cartridge>_<1-4>.ss`, named
+after the cartridge loaded last, and reads them again when that cartridge
+is loaded. This needs a cartridge loaded from the OSD; with a game on
+disk, tape or in BASIC use the save manager.
+
+**Save manager.** Mount a library with *Mount Save Library* (an image file
+on the SD card, e.g. `games/MSX-NMS8245/saves.lib`: `tools/mklib.py` makes
+an empty one for 128 saves, 34 MB, or the manager prepares an empty file of
+any size), then choose *Save manager*. The state of the game is taken and
+the machine shows the manager:
+
+```
+ NMS 8245 SAVE MANAGER
+----------------------------------------
+>  1 Nemesis 2 stage 4    21-12-26 14:03
+   2 -
+ RET load  S save  D delete  ESC back
+```
+
+Up/down choose a place; S saves the game there (type a name, RETURN), RET
+loads the save of that place, D deletes it, ESC goes back to the game. The
+date comes from the RTC. Works with any game: cartridge, disk, tape or
+BASIC.
+
+How it works: the CPU clock is stopped in T2 of an opcode fetch (the
+previous instruction finished, PC on the opcode; not after a prefix byte,
+in an interrupt acknowledge, with an interrupt about to be taken or with
+the VDP command engine running). The chips give their registers
+(`ss_q`/`ss_d`/`ss_ld` ports: S-3527 slots, PPI and PSG, M60003A mapper and
+latches, RP5C01 mode and memory, V9938 registers, palette, latches and
+command registers, cartridge mappers, SCC, flash boards and their PSGs),
+T80 its registers (`REG`), and RAM and VRAM are read through their CPU
+ports; all of it, 257 KB, goes to DDR3. To put a state back the chips and
+the CPU are reset, everything is loaded, T80 gets its registers with
+`DIRSet` and starts with the opcode fetch. The time of the RTC stays the
+MiSTer's; the floppy controller and the drive keep their own state (the
+disk belongs to the drive), as does the cassette player.
+
+Not in a state: what lives in SDRAM (cartridge SRAM, flash cells, the
+memory of the MegaFlashROM SCC+ SD), the position of the VDP in its frame
+and its sprite status, and the tone counters of the PSG and SCC, which
+restart. A disk access that is going on when the state is taken does not go
+on either: wait until the drive is quiet. A state belongs to the cartridge
+it was taken with, which must be in its slot.
+
+The save manager runs on the machine itself in *manager mode*: slot 0
+shows its program (8 KB, `rtl/ssmgr/ssmgr.asm`) in 0000-3FFF and the BIOS
+in 4000-7FFF, whose font it borrows. It talks to the library controller
+through I/O ports 40h-48h, which copies a state between DDR3 and the
+library, 514 sectors per save. Library layout: sector 0 the header,
+sectors 1-16 the directory (128 entries of 64 bytes: used, date, name),
+save k at sector 32 + 514k in the format of a MiSTer .ss file. A place is
+empty in the directory until its state is written, and the manager checks
+that there is a state before it loads one. A reset, or loading a cartridge,
+leaves the manager and the game that was open.
+
+In the simulation: `--ss-save`, `--ss-load`, `--ss-in`, `--ss-out`,
+`--ss-mgr`, `--lib` (see `sim/tb_boot.cpp`). The unit test puts the chips in
+a state, takes it, changes everything and puts it back, compares the whole
+state bit by bit, and tries the library controller
+(`sim/obj_test/Vnms8245_core ss` runs only that part).
 
 ## Comparing the boot with openMSX
 

@@ -75,7 +75,12 @@ module s3527
 	output        pb_wr,          // a write to port B (the strobe pins change)
 	output [11:0] psg_a,
 	output [11:0] psg_b,
-	output [11:0] psg_c
+	output [11:0] psg_c,
+
+	// Save states: slot, PPI and PSG registers
+	input         ss_ld,
+	input [168:0] ss_d,
+	output [168:0] ss_q
 );
 
 //----------------------------------------------------------------------------
@@ -133,6 +138,7 @@ always @(posedge clk) begin
 			default: ;
 		endcase
 	end
+	if(ss_ld) {ppi_c, slot_reg} <= ss_d[15:0];
 end
 
 assign kbd_row     = ppi_c[3:0];
@@ -160,6 +166,7 @@ assign ram_cs = (prim == 2'd3) && (sec == 2'd2) && ~sslot_sel;
 always @(posedge clk) begin
 	if(reset) sslot3 <= 8'h00;
 	else if(mem_wr_s & sslot_sel) sslot3 <= din;
+	if(ss_ld) sslot3 <= ss_d[23:16];
 end
 
 //----------------------------------------------------------------------------
@@ -171,7 +178,10 @@ wire [7:0] psg_iob;
 wire       psg_latch = io_wr_s & sel_psg & (port[1:0] == 2'd0);
 wire       psg_write = io_wr_s & sel_psg & (port[1:0] == 2'd1);
 
-always @(posedge clk) if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= din[3:0];
+always @(posedge clk) begin
+	if(reset) psg_addr <= 0; else if(psg_latch) psg_addr <= din[3:0];
+	if(ss_ld) psg_addr <= ss_d[27:24];
+end
 
 assign pb_wr = psg_write && psg_addr == 4'd15;
 
@@ -193,8 +203,13 @@ psg psg
 	.ch_b(psg_b),
 	.ch_c(psg_c),
 	.iob(psg_iob),
-	.step()
+	.step(),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[168:28]),
+	.ss_q(ss_q[168:28])
 );
+
+assign ss_q[27:0] = {psg_addr, sslot3, ppi_c, slot_reg};
 
 // Reads ignore the port direction bits (openMSX: ignorePortDirections)
 wire [7:0] psg_rd = (psg_addr == 4'd14) ? psg_ioa : psg_q;

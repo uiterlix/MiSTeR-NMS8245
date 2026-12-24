@@ -22,7 +22,29 @@ static SdImage<Vnms8245_core, SavPort> sav;     // cartridge save file (block de
 static SdImage<Vnms8245_core, Mmc1Port> mmc1;   // SD cards of the MegaFlashROM SCC+ SD
 static SdImage<Vnms8245_core, Mmc2Port> mmc2;
 static SdramModel<Vnms8245_core> sdr;
+static SdImage<Vnms8245_core, LibPort> lib;     // library of the save manager
+
+// DDR3 for the save states: four slots and the manager's staging area, busy
+// now and then
+static const uint32_t DDR_BASE = 0x07C00000, DDR_WORDS = 5 * 0x10000;
+static std::vector<uint64_t> ddr(DDR_WORDS, 0);
+static unsigned ddr_bad = 0;
+static void ddr_step() {
+    static int lat = 0;
+    static uint64_t q = 0;
+    static uint32_t rng = 1;
+    top->ddr_dout_ready = 0;
+    if (lat && --lat == 0) { top->ddr_dout = q; top->ddr_dout_ready = 1; }
+    rng = rng * 1103515245u + 12345u;
+    top->ddr_busy = ((rng >> 16) & 3) == 0;
+    if (top->ddr_busy || !(top->ddr_we || top->ddr_rd)) return;
+    uint32_t w = top->ddr_addr - DDR_BASE;
+    if (w >= DDR_WORDS) { ddr_bad++; return; }
+    if (top->ddr_we) ddr[w] = top->ddr_din;
+    else { q = ddr[w]; lat = 4; }
+}
 static uint64_t cycles = 0;
+static uint32_t ss_dir[7];                      // the registers a save state gives the CPU
 static int failures = 0;
 
 // Frame grabber: the visible area of the last complete frame, 2 VDP clocks
@@ -39,7 +61,10 @@ static void tick() {
     sd.step(top);
     sav.step(top);                  // after sd: it does not clear the shared sd_buff_wr
     mmc1.step(top); mmc2.step(top);
+    lib.step(top);
+    if (top->cpu_dirset) for (int k = 0; k < 7; k++) ss_dir[k] = top->cpu_dir[k];
     sdr.step(top);
+    ddr_step();
     if (top->ce_pix) {
         if (!top->vga_hblank && !top->vga_vblank && fx < FW && fy < FH) {
             uint8_t* p = &fb_cur[(fy * FW + fx) * 3];
@@ -1284,12 +1309,228 @@ static void test_mfrsd() {
     top->cart1_type = 0;
 }
 
+//----------------------------------------------------------------------------
+// Save states and the save manager. The CPU registers are ours: a pattern.
+//----------------------------------------------------------------------------
+static void cpu_regs(uint32_t seed) {
+    for (int i = 0; i < 7; i++) top->cpu_reg[i] = seed * (2 * i + 3) + i * 0x1234567;
+    top->cpu_reg[6] &= 0xFFFFF & ~(1u << 18);       // 212 bits; IFF1 = 0
+}
+// n opcode fetches at an address, as the CPU makes them
+static void fetch(uint16_t a, int n) {
+    while (n--) {
+        top->cpu_a = a; top->cpu_m1_n = 0; top->cpu_mreq_n = 0; top->cpu_rd_n = 0;
+        ticks(12);
+        bus_idle();
+        ticks(12);
+    }
+}
+// fetches until the engine is done; false: it did not finish
+static bool ss_run() {
+    ticks(2);
+    for (int n = 0; n < 400000 && top->ss_busy; n++) {
+        top->cpu_a = 0xC000; top->cpu_m1_n = 0; top->cpu_mreq_n = 0; top->cpu_rd_n = 0;
+        ticks(12);
+        bus_idle();
+        ticks(12);
+    }
+    ticks(20);
+    return !top->ss_busy;
+}
+static void ss_pulse(int what, int slot) {        // 0 save, 1 load, 2 manager
+    top->ss_slot = slot;
+    top->ss_save = what == 0; top->ss_load = what == 1; top->ss_mgr = what == 2;
+    tick();
+    top->ss_save = top->ss_load = top->ss_mgr = 0;
+}
+static const int SS_BYTES = 262912;
+// bits that differ between two slots, but for the save counter and the VDP's
+// blink, field and interrupt flags, which go on
+static unsigned ss_diff(int a, int b) {
+    unsigned n = 0;
+    const uint64_t *p = &ddr[a * 0x10000], *q = &ddr[b * 0x10000];
+    if (p[0] >> 32 != q[0] >> 32) n++;
+    for (int i = 1; i < SS_BYTES / 8; i++) {
+        uint64_t d = p[i] ^ q[i];
+        if (!d) continue;
+        for (int k = 0; k < 64; k++) if (d >> k & 1) {
+            int bit = (i - 2) * 64 + k - 212 - 365;     // in the VDP's part
+            if (i >= 2 && bit >= 552 && bit < 572) continue;
+            if (n++ < 5) printf("    word %d bit %d differs (chip bit %d)\n", i, k, bit + 365);
+        }
+    }
+    return n;
+}
+static void psg_reg(uint8_t r, uint8_t v) { out(0xA0, r); out(0xA1, v); }
+static uint8_t vram_rd(uint16_t a) { vdp_reg(14, a >> 14); out(0x99, a & 0xFF); out(0x99, a >> 8 & 0x3F); vdp_settle(); return in(0x98); }
+static void vram_wr(uint16_t a, uint8_t v) { vdp_reg(14, a >> 14); out(0x99, a & 0xFF); out(0x99, (a >> 8 & 0x3F) | 0x40); out(0x98, v); vdp_settle(); }
+static uint8_t lib_cmd(uint8_t c, uint32_t lba) {
+    out(0x41, lba); out(0x42, lba >> 8); out(0x43, lba >> 16);
+    out(0x40, c);
+    int n = 0;
+    while (in(0x40) & 1 && n < 10000000) n++;
+    return in(0x40);
+}
+
+// the machine in a state that depends on v
+static void ss_machine(uint8_t v) {
+    out(0xA8, 0xFF);
+    wr(0xFFFF, 0xAA);                              // RAM everywhere
+    out(0xFC, 3); out(0xFD, 2); out(0xFE, 1); out(0xFF, v & 7);
+    for (int i = 0; i < 64; i++) wr(0xC000 + i * 0x101, i ? v + i : 0);
+    wr(0xC001, 0xDD);                              // a prefix, for the capture point
+    wr(0x0000, v); wr(0x4000, v + 1); wr(0x8000, v + 2);
+    out(0xFC, v + 3 & 7);
+    out(0xA8, 0xF4);                               // page 1: cartridge
+    wr(0x5000, v & 7);
+    out(0xA8, 0xD4);                               // page 2 too: the SCC
+    wr(0x9000, 0x3F);
+    for (int i = 0; i < 0x80; i++) wr(0x9800 + i, v + i);
+    wr(0x988A, v & 15); wr(0x988F, 0x1F);
+    out(0xAA, v & 0xF);                            // keyboard row
+    for (int i = 0; i < 13; i++) psg_reg(i, (v + i * 3) & (i == 7 ? 0x3F : 0x0F));
+    psg_reg(13, 0);
+    out(0xA0, 5);                                  // the register that was chosen
+    out(0xB4, 13); out(0xB5, 10);                  // RTC block 2
+    out(0xB4, 3); out(0xB5, v);
+    for (int i = 0; i < 24; i++) if (i != 1 && i != 9 && i != 15 && i != 16) vdp_reg(i, i == 0 ? 0x06 : (v + i) & 0x0F);
+    vdp_reg(1, 0x40);
+    vdp_reg(16, 3); out(0x9A, v & 0x77); out(0x9A, v & 7);
+    vram_wr(0x1234, v); vram_wr(0xFEDC, v ^ 0xFF);
+}
+static void ss_check(const char* what, uint8_t v) {
+    printf("  %s\n", what);
+    check("  slot register", in(0xA8), 0xD4);
+    check("  mapper page 0", in(0xFC) & 7, v + 3 & 7);
+    check("  mapper page 3", in(0xFF) & 7, v & 7);
+    check("  RAM", rd12(0xC000 + 63 * 0x101), (uint8_t)(v + 63));
+    check("  cartridge bank", rd12(0x4005), make_img(0x20000)[(v & 7) * 0x2000 + 0x0005]);
+    check("  SCC wave", rd12(0x9811), (uint8_t)(v + 0x11));
+    check("  PSG register, still chosen", in(0xA2), (v + 15) & 0x0F);
+    check("  keyboard row", in(0xAA) & 15, v & 15);
+    check("  RTC block and memory", (out(0xB4, 13), in(0xB5) & 3), 2);
+    check("  ", (out(0xB4, 3), in(0xB5) & 15), v & 15);
+    check("  VRAM", vram_rd(0x1234), v);
+    check("  VRAM, high", vram_rd(0xFEDC), (uint8_t)(v ^ 0xFF));
+}
+
+static void test_savestate() {
+    printf("Save states\n");
+    top->cart1_type = 5;
+    load_cart(1, make_img(0x20000), 5);
+    reset_pulse();
+    ss_machine(0x35);
+    cpu_regs(0x89ABCDEF);
+    uint32_t regs[7];
+    for (int i = 0; i < 7; i++) regs[i] = top->cpu_reg[i];
+
+    out(0xA8, 0xD4);
+    fetch(0xC001, 3);                              // DD
+    ss_pulse(0, 0);
+    fetch(0xC001, 30);
+    check("not taken after a prefix", ddr[1] == 0 && top->ss_busy, 1);
+    check("taken at a fetch", ss_run(), 1);
+    check("header: words after it", ddr[0] >> 32, SS_BYTES / 4 - 2);
+    check("header: change counter", (uint32_t)ddr[0], 1);
+    ss_check("the machine goes on as it was", 0x35);
+
+    ss_machine(0x35); out(0xA0, 5);
+    ss_pulse(0, 0); ss_run();
+    check("counter goes up for the next one", (uint32_t)ddr[0], 2);
+    ss_machine(0xC2);
+    cpu_regs(0x13579BDF);
+    ss_pulse(1, 0);
+    check("put back", ss_run(), 1);
+    unsigned d = 0;
+    for (int i = 0; i < 7; i++) d += ss_dir[i] != regs[i];
+    check("CPU registers", d, 0);
+    for (int i = 0; i < 7; i++) top->cpu_reg[i] = regs[i];
+    ss_pulse(0, 1); ss_run();                      // everything, bit by bit
+    check("a state of what came back is the same", ss_diff(0, 1), 0);
+    ss_check("the machine as it was", 0x35);
+
+    ss_machine(0x5A);
+    ss_pulse(1, 3); ss_run();
+    ss_check("an empty slot changes nothing", 0x5A);
+
+    top->cpu_halt_n = 0;
+    ss_pulse(0, 2); ss_run();
+    top->cpu_halt_n = 1;
+    ss_pulse(1, 2); ss_run();
+    check("in HALT: PC on the HALT again", ss_dir[2] & 0xFFFF, (regs[2] & 0xFFFF) - 1);
+    ddr[0x20001] = 0;
+
+    vdp_reg(1, 0x60); wait_int(1000000);
+    top->cpu_reg[6] |= 1u << 18;
+    uint32_t count = (uint32_t)ddr[0x20000];
+    ss_pulse(0, 2);
+    fetch(0xC000, 30);
+    check("not taken when an interrupt comes", top->ss_busy && (uint32_t)ddr[0x20000] == count && ddr[0x20001] == 0, 1);
+    top->cpu_reg[6] &= ~(1u << 18);
+    check("... and after it", ss_run(), 1);
+    vdp_reg(1, 0x40); in(0x99);
+
+    printf("Save manager\n");
+    check("no ports 40h outside the manager", in(0x40), 0xFF);
+    ss_machine(0x35); out(0xA0, 5);
+    ss_pulse(2, 0);
+    check("opens", ss_run() && top->mgr, 1);
+    check("its program at 0000", rd12(0x0000), 0xF3);
+    check("BIOS at 4000", rd12(0x4123), rom_byte(0x0123));
+    check("status: no library", in(0x40), 0x00);
+    check("reading without one: error", lib_cmd(1, 0), 0x04);
+    lib.data.assign(600 * 512, 0);
+    lib.readonly = false;
+    lib.mount(); ticks(10);
+    check("mounted", in(0x40) & 2, 2);
+    check("size", in(0x46) | in(0x47) << 8 | in(0x48) << 16, 600);
+    out(0x45, 0);
+    for (int i = 0; i < 512; i++) out(0x44, i * 3 + (i >> 8));
+    check("write a sector", lib_cmd(2, 7), 0x02);
+    d = 0;
+    for (int i = 0; i < 600 * 512; i++) d += lib.data[i] != (i / 512 == 7 ? (uint8_t)(i % 512 * 3 + (i % 512 >> 8)) : 0);
+    check("... only that one", d, 0);
+    lib.data[9 * 512] = 0x12; lib.data[9 * 512 + 511] = 0x34;
+    check("read a sector", lib_cmd(1, 9), 0x02);
+    out(0x45, 0);
+    d = in(0x44);
+    for (int i = 1; i < 511; i++) in(0x44);
+    check("... first and last byte", d << 8 | in(0x44), 0x1234);
+    check("past the end: error", lib_cmd(3, 87), 0x06);
+    out(0x41, 32); out(0x42, 0); out(0x43, 0); out(0x40, 3);
+    ticks(5000);
+    ss_pulse(1, 0);                                // Restore state in the OSD
+    check("store a state", lib_cmd(0, 32), 0x02);
+    check("... a restore meanwhile is ignored", top->mgr, 1);
+    check("... as it is in DDR3", memcmp(&lib.data[32 * 512], &ddr[0x40000], SS_BYTES), 0);
+    std::fill(ddr.begin() + 0x40000, ddr.end(), 0);
+    check("fetch it", lib_cmd(4, 32), 0x02);
+    check("... the same", memcmp(&lib.data[32 * 512], &ddr[0x40000], SS_BYTES), 0);
+    lib.readonly = true; lib.mount(); ticks(10);
+    check("read-only: no writing", lib_cmd(2, 7), 0x0E);
+    out(0x40, 5);
+    check("leaves", ss_run() && !top->mgr, 1);
+    ss_check("the machine as it was", 0x35);
+
+    ss_pulse(2, 0); ss_run();
+    check("open again", top->mgr, 1);
+    reset_pulse();
+    check("a reset leaves it", top->mgr, 0);
+    check("... BIOS at 0000", rd(0x0000), rom_byte(0x0000));
+    check("no DDR3 access outside the slots", ddr_bad, 0);
+    lib.data.clear(); lib.mount(); ticks(10);
+    load_cart(1, {}, 0);
+    top->cart1_type = 0;
+    reset_pulse();
+}
+
 int main(int argc, char** argv) {
-    sav.clear_shared = mmc1.clear_shared = mmc2.clear_shared = false;
+    sav.clear_shared = lib.clear_shared = mmc1.clear_shared = mmc2.clear_shared = false;
     Verilated::commandArgs(argc, argv);
     top = new Vnms8245_core;
 
     bus_idle();
+    top->cpu_halt_n = 1;
     top->joy1_n = 0x3F;
     top->joy2_n = 0x3F;
     top->cas_in = 0;
@@ -1312,6 +1553,12 @@ int main(int argc, char** argv) {
     ticks(10);
     top->reset = 0;
     ticks(10);
+
+    if (argc > 1 && !strcmp(argv[1], "ss")) {      // only the save states
+        test_savestate();
+        printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
+        return failures ? 1 : 0;
+    }
 
     printf("Slot 0: BIOS\n");
     check("0000 = ROM[0000]", rd(0x0000), rom_byte(0x0000));
@@ -1896,6 +2143,7 @@ int main(int argc, char** argv) {
     test_sram();
     test_flash();
     test_mfrsd();
+    test_savestate();
 
     printf("SDRAM chip model\n");
     check("no SDRAM protocol errors", (unsigned)sdr.errors, 0);

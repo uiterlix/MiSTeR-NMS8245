@@ -34,7 +34,12 @@ module scc
 	input       [7:0] addr,
 	input       [7:0] din,
 	output      [7:0] dout,         // latched at the start of the read (rd)
-	output reg signed [10:0] sound
+	output reg signed [10:0] sound,
+
+	// Save states: waves, periods, volumes, enable, deformation
+	input             ss_ld,
+	input    [1432:0] ss_d,
+	output   [1432:0] ss_q
 );
 
 localparam [1:0] M_REAL = 2'd0, M_COMPAT = 2'd1, M_PLUS = 2'd2;
@@ -176,7 +181,31 @@ always @(posedge clk) begin
 		deform <= 0;
 		enable <= 0;
 	end
+
+	if(ss_ld) begin
+		for(int i = 0; i < 160; i++) wave[i] <= ss_d[i*8 +: 8];
+		for(int c = 0; c < 5; c++) begin
+			org_per[c] <= ss_d[1280 + c*12 +: 12];
+			per[c]     <= ss_d[1340 + c*12 +: 12];
+			vol[c]     <= ss_d[1400 + c*4 +: 4];
+			cnt[c] <= 0; rcnt[c] <= 0; shift[c] <= 0;
+		end
+		{deform, enable} <= ss_d[1432:1420];
+	end
 end
+
+genvar gw;
+generate
+	for(gw = 0; gw < 160; gw++) begin : ssw
+		assign ss_q[gw*8 +: 8] = wave[gw];
+	end
+	for(gw = 0; gw < 5; gw++) begin : ssc
+		assign ss_q[1280 + gw*12 +: 12] = org_per[gw];
+		assign ss_q[1340 + gw*12 +: 12] = per[gw];
+		assign ss_q[1400 + gw*4 +: 4]   = vol[gw];
+	end
+endgenerate
+assign ss_q[1432:1420] = {deform, enable};
 
 always @(posedge clk) sound <= 11'(out[0]) + 11'(out[1]) + 11'(out[2]) + 11'(out[3]) + 11'(out[4]);
 

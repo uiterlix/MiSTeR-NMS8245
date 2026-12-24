@@ -126,7 +126,12 @@ module cart_slot #(parameter CLK_HZ = 21328125)
 	output            mmc_sel,        // SD slot
 	output            mmc_cs_n,
 	output      [7:0] mmc_d,
-	input       [7:0] mmc_q
+	input       [7:0] mmc_q,
+
+	// Save states: mapper registers, SCC, flash board, PSGs, type
+	input             ss_ld,
+	input    [2374:0] ss_d,
+	output   [2374:0] ss_q
 );
 
 // Types; the codes are the OSD order (0 = auto)
@@ -241,7 +246,7 @@ always @* begin
 	end
 end
 
-always @(posedge clk)
+always @(posedge clk) begin
 	if(reset) begin
 		if(force_type == T_SCCP)       mtype <= T_SCCP;     // needs no image
 		else if(size == 0)             mtype <= T_NONE;
@@ -249,6 +254,8 @@ always @(posedge clk)
 		else if(force_type > T_MFRSD) mtype <= T_NONE;
 		else                           mtype <= force_type;
 	end
+	if(ss_ld) mtype <= ss_d[333:327];
+end
 
 always @*
 	case(mtype)
@@ -632,6 +639,13 @@ always @(posedge clk) begin
 		end
 		if(io_wr_s && mtype == T_ARC && a[7:0] == 8'h7F && d == 8'h35) arc_cnt <= arc_cnt + 2'd1;
 	end
+
+	if(ss_ld) begin
+		for(int i = 0; i < 8; i++) bank[i] <= ss_d[i*8 +: 8];
+		for(int i = 0; i < 6; i++) neo_reg[i] <= ss_d[102 + i*14 +: 14];
+		{bvalid, scc_en, matra_off, arc_cnt, alam_lock, multi_cnt, dooly_conv, ny_redir, dac} <= ss_d[101:64];
+		{hn_sub[1], hn_sub[0], hn_suben, hn_sen, gm_soff, gm_srd, gm_wofs, gm_sen} <= ss_d[221:186];
+	end
 end
 
 //----------------------------------------------------------------------------
@@ -652,6 +666,7 @@ always @(posedge clk) begin
 		if(mtype == T_HQ2) hq2_dec <= 1;
 		if(mtype == T_RAMFILE && rd_lo) rf_shift <= {rf_shift[6:0], (rom_q & 8'h44) == 8'h44};
 	end
+	if(ss_ld) {rf_shift, hq2_dec} <= ss_d[230:222];
 end
 
 //----------------------------------------------------------------------------
@@ -678,6 +693,10 @@ always @(posedge clk) begin
 		end
 		if(s16 && (a[15:11] == 5'b01100 || a[15:11] == 5'b01110))
 			{s_rd[{1'b0, a[12], 1'b1} + 3'd2], s_rd[{1'b0, a[12], 1'b0} + 3'd2]} <= {2{d == 8'h10}};
+	end
+	if(ss_ld) begin
+		s_rd <= ss_d[238:231];
+		for(int i = 0; i < 8; i++) s_blk[i] <= ss_d[239 + i*2 +: 2];
 	end
 end
 
@@ -727,6 +746,10 @@ always @(posedge clk) begin
 		if(sp_mreg) sp_mode <= d;
 		else if(!sp_ram[sp_reg] && a[12:11] == 2'b10) sp_bank[sp_reg] <= d;
 	end
+	if(ss_ld) begin
+		for(int i = 0; i < 4; i++) sp_bank[i] <= ss_d[255 + i*8 +: 8];
+		sp_mode <= ss_d[294:287];
+	end
 end
 
 //----------------------------------------------------------------------------
@@ -772,6 +795,10 @@ always @(posedge clk) begin
 				2'b11: if(a[15:13] != 3'd2) rh_bank[rh_pg] <= d[4:0];
 				default: ;
 			endcase
+	end
+	if(ss_ld) begin
+		for(int i = 0; i < 4; i++) rh_bank[i] <= ss_d[295 + i*5 +: 5];
+		rh_cfg <= ss_d[318:315];
 	end
 end
 
@@ -820,7 +847,8 @@ flash_board flash_board
 	.psg_lat(psg_lat), .psg_wr(psg_wr), .psg_in(psg_in), .psg2_lat(psg2_lat), .psg2_wr(psg2_wr),
 	.psg_gain(psg_gain), .psg2_gain(psg2_gain),
 	.wp_pin(wp_pin), .ram(fb_ram), .ram_a(fb_ram_a),
-	.sd_x(mmc_x), .sd_card(mmc_sel), .sd_cs_n(mmc_cs_n), .sd_d(mmc_d), .sd_q(mmc_q)
+	.sd_x(mmc_x), .sd_card(mmc_sel), .sd_cs_n(mmc_cs_n), .sd_d(mmc_d), .sd_q(mmc_q),
+	.ss_ld(ss_ld), .ss_d(ss_d[2092:1767]), .ss_q(ss_q[2092:1767])
 );
 
 wire fb_cell = fb_fl_rd & ~fb_reg_rd & ~fb_scc_rd;      // the read goes to the flash chip
@@ -939,7 +967,10 @@ scc scc
 	.addr(a[7:0]),
 	.din(d),
 	.dout(scc_out),
-	.sound(scc_sound)
+	.sound(scc_sound),
+	.ss_ld(ss_ld),
+	.ss_d(ss_d[1766:334]),
+	.ss_q(ss_q[1766:334])
 );
 
 // 8-bit unsigned DAC (openMSX DACSound8U), at about the level of a PSG channel
@@ -959,19 +990,42 @@ always @(posedge clk) begin
 		if(psg_lat)  psg_reg  <= d[3:0];
 		if(psg2_lat) psg2_reg <= d[3:0];
 	end
+	if(ss_ld) {psg2_reg, psg_reg} <= ss_d[326:319];
 end
 
 psg psg1
 (
 	.clk(clk), .ce(ce_3m58), .reset(reset), .wr(psg_wr), .addr(psg_reg), .din(d), .dout(psg_rq),
-	.ch_a(p1a), .ch_b(p1b), .ch_c(p1c), .iob(), .step()
+	.ch_a(p1a), .ch_b(p1b), .ch_c(p1c), .iob(), .step(),
+	.ss_ld(ss_ld), .ss_d(ss_d[2233:2093]), .ss_q(ss_q[2233:2093])
 );
 
 psg psg2
 (
 	.clk(clk), .ce(ce_3m58), .reset(reset), .wr(psg2_wr), .addr(psg2_reg), .din(d), .dout(),
-	.ch_a(p2a), .ch_b(p2b), .ch_c(p2c), .iob(), .step()
+	.ch_a(p2a), .ch_b(p2b), .ch_c(p2c), .iob(), .step(),
+	.ss_ld(ss_ld), .ss_d(ss_d[2374:2234]), .ss_q(ss_q[2374:2234])
 );
+
+// Save state of the slot's own registers
+genvar gq;
+generate
+	for(gq = 0; gq < 8; gq++) begin : ssb
+		assign ss_q[gq*8 +: 8]       = bank[gq];
+		assign ss_q[239 + gq*2 +: 2] = s_blk[gq];
+	end
+	for(gq = 0; gq < 6; gq++) begin : ssn
+		assign ss_q[102 + gq*14 +: 14] = neo_reg[gq];
+	end
+	for(gq = 0; gq < 4; gq++) begin : ssk
+		assign ss_q[255 + gq*8 +: 8] = sp_bank[gq];
+		assign ss_q[295 + gq*5 +: 5] = rh_bank[gq];
+	end
+endgenerate
+assign ss_q[101:64]  = {bvalid, scc_en, matra_off, arc_cnt, alam_lock, multi_cnt, dooly_conv, ny_redir, dac};
+assign ss_q[238:222] = {s_rd, rf_shift, hq2_dec};
+assign ss_q[294:287] = sp_mode;
+assign ss_q[333:315] = {mtype, psg2_reg, psg_reg, rh_cfg};
 
 reg [22:0] pm1, pm2;
 always @(posedge clk) begin

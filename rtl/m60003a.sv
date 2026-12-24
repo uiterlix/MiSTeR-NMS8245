@@ -91,7 +91,12 @@ module m60003a
 	input         drq,            // from the WD2793
 	input         intrq,          // from the WD2793
 	input         dskchg,         // disk changed (see rtl/fdc; not a drive line)
-	output        dskchg_rd       // 7FFD read with drive A selected (clears it)
+	output        dskchg_rd,      // 7FFD read with drive A selected (clears it)
+
+	// Save states: mapper, RTC address and disk latches
+	input         ss_ld,
+	input  [31:0] ss_d,
+	output [31:0] ss_q
 );
 
 //----------------------------------------------------------------------------
@@ -121,6 +126,7 @@ always @(posedge clk) begin
 		mapper[3] <= 3'd0;
 	end
 	else if(io_wr_s & sel_mapper) mapper[port[1:0]] <= din[2:0];
+	if(ss_ld) {mapper[3], mapper[2], mapper[1], mapper[0]} <= ss_d[11:0];
 end
 
 wire [1:0] page = a[15:14];
@@ -143,6 +149,7 @@ assign rom_a  = sub  ? {2'b10, a[13:0]} :
 always @(posedge clk) begin
 	if(reset) rtc_a <= 0;
 	else if(io_wr_s & sel_rtc_a) rtc_a <= din[3:0];
+	if(ss_ld) rtc_a <= ss_d[15:12];
 end
 
 assign rtc_cs = sel_rtc_d;
@@ -171,7 +178,10 @@ always @(posedge clk) begin
 		if(a[2:0] == 3'd4) side_reg <= din;
 		if(a[2:0] == 3'd5) drv_reg  <= din;
 	end
+	if(ss_ld) {drv_reg, side_reg} <= ss_d[31:16];
 end
+
+assign ss_q = {drv_reg, side_reg, rtc_a, mapper[3], mapper[2], mapper[1], mapper[0]};
 
 assign side_sl   = side_reg[0];
 assign ds0       = ~drv_reg[0];

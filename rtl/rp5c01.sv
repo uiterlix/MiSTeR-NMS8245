@@ -33,7 +33,13 @@ module rp5c01 #(parameter int CLK_HZ = 21328125)   // master clock (NMS 8245: 21
 	input        wr,              // one-clock write strobe (CS and WR)
 	input  [3:0] din,             // D0-D3
 	output [3:0] dout,
-	input [64:0] rtc              // hps_io RTC: {toggle, BCD weekday, year, month, date, hour, min, sec}
+	input [64:0] rtc,             // hps_io RTC: {toggle, BCD weekday, year, month, date, hour, min, sec}
+
+	// Save states: mode, test, block 1 and the RAM blocks (the time stays
+	// the MiSTer's)
+	input          ss_ld,
+	input  [163:0] ss_d,
+	output [163:0] ss_q
 );
 
 
@@ -245,7 +251,24 @@ always @(posedge clk) begin
 		leap     <= bcd(rtc[47:40]) % 8'd4;                       // 2000 was a leap year
 		dayw     <= {2'b0, rtc[50:48]};
 	end
+
+	if(ss_ld) begin
+		{test, mode} <= ss_d[7:0];
+		for(int r = 0; r < 13; r++) begin
+			alarm[r]  <= ss_d[8   + r*4 +: 4];
+			ram[0][r] <= ss_d[60  + r*4 +: 4];
+			ram[1][r] <= ss_d[112 + r*4 +: 4];
+		end
+	end
 end
+
+genvar gr;
+generate for(gr = 0; gr < 13; gr++) begin : ssq
+	assign ss_q[8   + gr*4 +: 4] = alarm[gr];
+	assign ss_q[60  + gr*4 +: 4] = ram[0][gr];
+	assign ss_q[112 + gr*4 +: 4] = ram[1][gr];
+end endgenerate
+assign ss_q[7:0] = {test, mode};
 
 // reads (openMSX peekPort)
 reg [3:0] rnib;
