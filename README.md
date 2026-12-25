@@ -635,35 +635,95 @@ it with `RUN"CAS:"` gives the same screen as openMSX.
 ## Save states
 
 Not part of the NMS 8245: the core can take the state of the machine and
-put it back later, for games without a save option. Two ways:
+put it back later, for games without a save option. There are two ways:
 
-**MiSTer save states.** *Save state slot* chooses one of four slots, *Save
-state* takes the state into it and *Restore state* puts it back. MiSTer
-writes the slots to `savestates/MSX-NMS8245/<cartridge>_<1-4>.ss`, named
-after the cartridge loaded last, and reads them again when that cartridge
-is loaded. This needs a cartridge loaded from the OSD; with a game on
-disk, tape or in BASIC use the save manager.
+| | Save manager | MiSTer save states |
+|---|---|---|
+| Works with | any game: cartridge, disk, tape or BASIC | a cartridge loaded from the OSD |
+| Places | up to 128 in a library, with a name and date | 4 for each cartridge |
+| Preparation | a library file, once | none |
 
-**Save manager.** Mount a library with *Mount Save Library* (an image file
-on the SD card, e.g. `games/MSX-NMS8245/saves.lib`: `tools/mklib.py` makes
-an empty one for 128 saves, 34 MB, or the manager prepares an empty file of
-any size), then choose *Save manager*. The state of the game is taken and
-the machine shows the manager:
+### Save manager, step by step
 
-```
- NMS 8245 SAVE MANAGER
-----------------------------------------
->  1 Nemesis 2 stage 4    21-12-26 14:03
-   2 -
- RET load  S save  D delete  ESC back
-```
+**Once: make a library.**
 
-Up/down choose a place; S saves the game there (type a name, RETURN), RET
-loads the save of that place, D deletes it, ESC goes back to the game. The
-date comes from the RTC. Works with any game: cartridge, disk, tape or
-BASIC.
+1. On your computer, make an empty library for 128 saves (34 MB):
 
-How it works: the CPU clock is stopped in T2 of an opcode fetch (the
+       python3 tools/mklib.py saves.lib
+
+2. Copy it to the MiSTer (the user is `root`):
+
+       scp saves.lib root@<address of the MiSTer>:/media/fat/games/MSX-NMS8245/
+
+**Save a game.**
+
+1. In the OSD choose *Mount Save Library* and then `saves.lib`. Do this each
+   time you start the core: it does not remember the library.
+2. Start the game and play. Wait until the disk drive or tape is quiet.
+3. In the OSD choose *Save manager*. The game stops and the manager appears:
+
+   ```
+    NMS 8245 SAVE MANAGER
+   ----------------------------------------
+   >  1 Nemesis 2 stage 4    21-12-26 14:03
+      2 -
+    RET load  S save  D delete  ESC back
+   ```
+
+4. Choose a place with the up and down keys and press S. If the place is in
+   use, the manager asks whether to replace that save (Y/N).
+5. Type a name of at most 20 characters and press RETURN. Wait for `Saved.`
+6. Press ESC to go on with the game.
+
+**Load a game.**
+
+1. Mount the library, as above.
+2. Load the same cartridge, or mount the same disk or tape, as when you saved.
+3. In the OSD choose *Save manager*, choose the save and press RETURN. The
+   game goes on where you saved it. What was running before is lost, unless
+   you saved it first.
+
+| Key | In the list |
+|---|---|
+| Up, down | choose a place |
+| RETURN | load this save |
+| S | save the game here |
+| D | delete this save (asks Y/N) |
+| ESC | back to the game; while typing a name: do not save |
+
+| Message | What to do |
+|---|---|
+| `No library: mount one, then a key.` | mount the library in the OSD and press a key, or ESC to go back |
+| `New library: prepare it? (Y/N)` | the file is not a library yet. Y makes it one and **overwrites what is in it**: press N if you mounted another image by mistake |
+| `This save is damaged.` | this place cannot be loaded; the game that was running is still there |
+| `Library error. ESC: back to the game` | reading or writing the file failed; any other key tries again |
+
+### MiSTer save states, step by step
+
+1. Load a cartridge from the OSD.
+2. Choose a slot, 1 to 4, with *Save state slot*.
+3. *Save state* takes the state into that slot, *Restore state* puts it back.
+
+MiSTer writes the slots to `savestates/MSX-NMS8245/<cartridge>_<1-4>.ss`,
+named after the cartridge loaded last, and reads them again when that
+cartridge is loaded.
+
+### Please note
+
+- **Wait until the drive is quiet.** A disk access that is going on when the
+  state is taken does not go on after loading.
+- **Use the same cartridge, disk or tape.** They are not in the save. The
+  drive and the cassette player keep their own state, so a tape is not wound
+  back to where it was.
+- **What a game saves itself is not in the state:** cartridge SRAM, flash
+  memory and the SD cards and memory of the MegaFlashROM SCC+ SD stay as they
+  are now.
+- A reset, or loading a cartridge, leaves the manager and the game that was
+  open.
+
+### How it works
+
+The CPU clock is stopped in T2 of an opcode fetch (the
 previous instruction finished, PC on the opcode; not after a prefix byte,
 in an interrupt acknowledge, with an interrupt about to be taken or with
 the VDP command engine running). The chips give their registers
@@ -677,12 +737,8 @@ the CPU are reset, everything is loaded, T80 gets its registers with
 MiSTer's; the floppy controller and the drive keep their own state (the
 disk belongs to the drive), as does the cassette player.
 
-Not in a state: what lives in SDRAM (cartridge SRAM, flash cells, the
-memory of the MegaFlashROM SCC+ SD), the position of the VDP in its frame
-and its sprite status, and the tone counters of the PSG and SCC, which
-restart. A disk access that is going on when the state is taken does not go
-on either: wait until the drive is quiet. A state belongs to the cartridge
-it was taken with, which must be in its slot.
+Also not in a state: the position of the VDP in its frame and its sprite
+status, and the tone counters of the PSG and SCC, which restart.
 
 The save manager runs on the machine itself in *manager mode*: slot 0
 shows its program (8 KB, `rtl/ssmgr/ssmgr.asm`) in 0000-3FFF and the BIOS
@@ -692,8 +748,7 @@ library, 514 sectors per save. Library layout: sector 0 the header,
 sectors 1-16 the directory (128 entries of 64 bytes: used, date, name),
 save k at sector 32 + 514k in the format of a MiSTer .ss file. A place is
 empty in the directory until its state is written, and the manager checks
-that there is a state before it loads one. A reset, or loading a cartridge,
-leaves the manager and the game that was open.
+that there is a state before it loads one.
 
 In the simulation: `--ss-save`, `--ss-load`, `--ss-in`, `--ss-out`,
 `--ss-mgr`, `--lib` (see `sim/tb_boot.cpp`). The unit test puts the chips in
