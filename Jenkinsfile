@@ -5,7 +5,8 @@
 //   itself needs the copyrighted system ROM, so it is not run here.
 // - Synthesize: Quartus Prime Lite 17.0.2 for Cyclone V, the version used for
 //   MiSTer cores (no license needed). The image is ~3 GB: the first build on a
-//   node spends a while pulling it.
+//   node spends a while pulling it. k3s pulls through the Docker Hub cache on
+//   the home network (k3s/registries.yaml in the Jenkins repo).
 //
 // The RBF is archived as MSX-NMS8245_<date>-<commit>.rbf, the name the
 // core has on the MiSTer.
